@@ -299,7 +299,7 @@ select option { background:var(--surface2); }
   <div class="login-box">
     <div class="login-header">
       <div class="login-logo">NGEF (HUBLI) Ltd.</div>
-      <div class="login-tagline">Motor Manufacturing Inventory · v5.2</div>
+      <div class="login-tagline">Motor Manufacturing Inventory · v5.3</div>
     </div>
     <div class="login-body">
       <div class="login-error" id="login-error"></div>
@@ -348,7 +348,7 @@ select option { background:var(--surface2); }
 <nav class="sidebar">
   <div class="logo">
     <div class="logo-title">NGEF (HUBLI) Ltd.</div>
-    <div class="logo-sub">Mfg. Inventory v5.2</div>
+    <div class="logo-sub">Mfg. Inventory v5.3</div>
   </div>
   <div class="nav">
     <div class="nav-item active" id="nav-dashboard"  onclick="showSection('dashboard')">
@@ -365,6 +365,9 @@ select option { background:var(--surface2); }
     </div>
     <div class="nav-item hidden" id="nav-orders" onclick="showSection('orders')">
       <span class="nav-icon">📋</span> Orders
+    </div>
+    <div class="nav-item hidden" id="nav-proposals" onclick="showSection('proposals')">
+      <span class="nav-icon">📄</span> Proposals
     </div>
     <div class="nav-item" id="nav-production" onclick="showSection('production')">
       <span class="nav-icon">◉</span> Production Entry
@@ -970,6 +973,33 @@ select option { background:var(--surface2); }
       </div>
     </div>
 
+    <!-- ── PROPOSALS (Phase 3 — Form 8077) ── -->
+    <div class="section" id="sec-proposals">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">📄 PURCHASE PROPOSALS (FORM 8077)</div>
+          <span id="prop-count" style="font-size:12px;color:var(--muted);font-family:var(--font-mono)"></span>
+        </div>
+        <div class="card-search-row">
+          <input id="prop-search" placeholder="Search by proposal no, order no, status..." oninput="renderProposalsList()"/>
+        </div>
+        <div id="proposals-list-wrap">
+          <div class="empty-state"><div class="empty-icon">📄</div>No purchase proposals yet. Generate one from an order with shortfall.</div>
+        </div>
+      </div>
+
+      <div class="card" id="proposal-editor-card" style="display:none;">
+        <div class="card-header">
+          <div class="card-title" id="prop-editor-title">EDIT PURCHASE PROPOSAL</div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-ghost btn-sm" onclick="printProposalForm8077(editingProposalId)">🖨 Print Form 8077 (Kannada/EN)</button>
+            <button class="btn btn-ghost btn-sm" onclick="closeProposalEditor()">✕ Close</button>
+          </div>
+        </div>
+        <div id="prop-editor-body" style="padding:20px;"></div>
+      </div>
+    </div>
+
     <!-- ── VENDORS ── -->
     <div class="section" id="sec-vendors">
       <div class="card" id="add-vendor-card">
@@ -1109,13 +1139,13 @@ let currentSession = null; // { token, role, label }
 
 // Role permissions
 const ROLE_CONFIG = {
-  admin:       { nav:['dashboard','inventory','stockin','motors','orders','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
-  marketing:   { nav:['dashboard','inventory','motors','orders','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  procurement: { nav:['dashboard','inventory','orders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  md:          { nav:['dashboard','inventory','orders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  store:       { nav:['dashboard','inventory','stockin','orders','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
+  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
+  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  procurement: { nav:['dashboard','inventory','orders','proposals','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  md:          { nav:['dashboard','inventory','orders','proposals','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  store:       { nav:['dashboard','inventory','stockin','orders','proposals','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
   production:  { nav:['dashboard','inventory','orders','production','process','log','reports'], canEdit:false, canProduce:true,  canAddMotor:false, canClearLog:false, canStockIn:false },
-  viewer:      { nav:['dashboard','inventory','orders','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  viewer:      { nav:['dashboard','inventory','orders','proposals','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
 };
 
 async function doLogin() {
@@ -1197,7 +1227,7 @@ function applyRoleUI() {
   document.getElementById('sidebar-footer').textContent = `${label} · ⚙ Motor Manufacturing`;
 
   // Show/hide nav items by role
-  const allNavIds = ['dashboard','inventory','stockin','motors','orders','production','process','vendors','log','reports','alerts','settings'];
+  const allNavIds = ['dashboard','inventory','stockin','motors','orders','proposals','production','process','vendors','log','reports','alerts','settings'];
   allNavIds.forEach(id => {
     const el = document.getElementById('nav-' + id);
     if (!el) return;
@@ -1428,6 +1458,7 @@ const pageMeta = {
   reports:     ['REPORTS',          'Export stock and production data to Excel or PDF'],
   alerts:      ['ALERT SETTINGS',   'Configure email alerts for low stock — Admin only'],
   orders:      ['ORDERS',           'Book orders, customize order BOM, tag available stock & track shortfalls'],
+  proposals:   ['PURCHASE PROPOSALS', 'Draft proposals from order shortfalls, compare up to 3 supplier quotes (Form 8077)'],
   vendors:     ['VENDORS',          'Manage approved vendor directory'],
   settings:    ['SETTINGS',         'Configure numbering formats and system options — Admin only'],
 };
@@ -1456,6 +1487,7 @@ function showSection(id) {
   if (id === 'reports')     initReportsSection();
   if (id === 'alerts')      loadAlertConfig();
   if (id === 'orders')      initOrdersSection();
+  if (id === 'proposals')   initProposalsSection();
   if (id === 'vendors')     loadVendors();
   if (id === 'settings')    loadNumberingSettings();
 }
@@ -2546,7 +2578,7 @@ function exportPDF(type) {
     <tbody>${dataRows}</tbody>
   </table>
   <div class="footer">
-    <span>NGEF (HUBLI) Ltd. · MotorStock v5.2 · Confidential</span>
+    <span>NGEF (HUBLI) Ltd. · MotorStock v5.3 · Confidential</span>
     <span>Exported: ${now}</span>
   </div>
   <script>window.onload=()=>{window.print();}<\/script>
@@ -3230,6 +3262,7 @@ function renderOrdersList() {
   const countEl = document.getElementById('ord-count');
   const search = (document.getElementById('ord-search')?.value || '').trim().toLowerCase();
   const canCancel = currentSession && ['admin', 'marketing'].includes(currentSession.role);
+  const canProp = currentSession && ['admin', 'marketing', 'procurement'].includes(currentSession.role);
 
   let filtered = ordersList;
   if (search) {
@@ -3290,6 +3323,7 @@ function renderOrdersList() {
       <td style="font-size:11px;color:var(--muted)">${o.booked_by}</td>
       <td style="display:flex;gap:6px;justify-content:flex-end">
         <button class="btn btn-ghost btn-sm" onclick="toggleOrderDetails(${o.id})">${expandedOrderId === o.id ? 'Hide' : 'BOM'}</button>
+        ${canProp && o.status === 'Shortfall - Proposal Needed' ? `<button class="btn btn-primary btn-sm" onclick="generateProposalFromOrder(${o.id})">Proposal</button>` : ''}
         ${canCancel && o.status !== 'Cancelled' ? `<button class="btn btn-danger btn-sm" onclick="cancelOrder(${o.id})">Cancel</button>` : ''}
       </td>
     </tr>${detailRow}`;
@@ -3316,6 +3350,410 @@ async function cancelOrder(id) {
   } catch (e) {
     toast('Server error', 'error');
   }
+}
+
+// ════════════════════════════════════════════════════
+// PURCHASE PROPOSALS (Phase 3 — Form 8077)
+// ════════════════════════════════════════════════════
+let proposalsList = [];
+let editingProposalId = null;
+
+async function initProposalsSection() {
+  await Promise.all([loadProposals(), loadVendors()]);
+}
+
+async function loadProposals() {
+  if (!currentSession || currentSession.token === 'offline') return;
+  try {
+    const res = await fetch('/api/proposals', { headers: { 'x-session-token': currentSession.token } });
+    if (res.status === 401) { doLogout(); return; }
+    proposalsList = await res.json();
+    renderProposalsList();
+  } catch (e) {
+    document.getElementById('proposals-list-wrap').innerHTML =
+      '<div class="empty-state"><div class="empty-icon">📄</div>Could not load proposals</div>';
+  }
+}
+
+async function generateProposalFromOrder(orderId) {
+  try {
+    const res = await fetch(`/api/proposals/from-order/${orderId}`, {
+      method: 'POST',
+      headers: { 'x-session-token': currentSession.token }
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Could not create proposal', 'error'); return; }
+    toast(data.existing ? `Opened existing proposal ${data.proposal.proposal_no}` : `✓ Draft Proposal ${data.proposal.proposal_no} created`, 'success');
+    showSection('proposals');
+    await initProposalsSection();
+    editProposal(data.proposal.id);
+  } catch (e) {
+    toast('Server error', 'error');
+  }
+}
+
+function renderProposalsList() {
+  const wrap = document.getElementById('proposals-list-wrap');
+  const countEl = document.getElementById('prop-count');
+  const search = (document.getElementById('prop-search')?.value || '').trim().toLowerCase();
+  const canEdit = currentSession && ['admin', 'procurement', 'marketing'].includes(currentSession.role);
+  const canDelete = currentSession && currentSession.role === 'admin';
+
+  let filtered = proposalsList;
+  if (search) {
+    filtered = filtered.filter(p =>
+      p.proposal_no.toLowerCase().includes(search) ||
+      p.order_no.toLowerCase().includes(search) ||
+      p.status.toLowerCase().includes(search)
+    );
+  }
+  if (countEl) countEl.textContent = `${filtered.length} proposal${filtered.length !== 1 ? 's' : ''}`;
+
+  if (!filtered.length) {
+    wrap.innerHTML = '<div class="empty-state"><div class="empty-icon">📄</div>No purchase proposals yet. Generate one from an order with shortfall.</div>';
+    return;
+  }
+
+  const rows = filtered.map(p => {
+    const badgeCls = p.status === 'Approved' ? 'badge-ok' : p.status === 'Rejected' ? 'badge-low' : 'badge-warn';
+    return `<tr>
+      <td style="font-family:var(--font-mono)"><strong>${p.proposal_no}</strong></td>
+      <td style="font-family:var(--font-mono)">${p.order_no}</td>
+      <td>${(p.items || []).length} item(s)</td>
+      <td>${(p.quotes || []).length} / 3 quote(s)</td>
+      <td><span class="badge ${badgeCls}">${p.status}</span></td>
+      <td style="font-size:11px;color:var(--muted)">${p.created_by} · ${p.created_at}</td>
+      <td style="display:flex;gap:6px;justify-content:flex-end">
+        <button class="btn btn-ghost btn-sm" onclick="editProposal(${p.id})">${canEdit ? 'Edit / Quotes' : 'View'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="printProposalForm8077(${p.id})">🖨 Print</button>
+        ${canDelete && p.status === 'Draft' ? `<button class="btn btn-danger btn-sm" onclick="deleteProposal(${p.id})">✕</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+
+  wrap.innerHTML = `<table>
+    <thead><tr><th>Proposal No</th><th>Order No</th><th>Items</th><th>Quotes</th><th>Status</th><th>Created</th><th></th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function closeProposalEditor() {
+  editingProposalId = null;
+  document.getElementById('proposal-editor-card').style.display = 'none';
+}
+
+function editProposal(id) {
+  const prop = proposalsList.find(p => p.id === id);
+  if (!prop) return;
+  editingProposalId = id;
+  const card = document.getElementById('proposal-editor-card');
+  const title = document.getElementById('prop-editor-title');
+  const body = document.getElementById('prop-editor-body');
+  const canEdit = currentSession && ['admin', 'procurement', 'marketing'].includes(currentSession.role);
+
+  title.textContent = `PURCHASE PROPOSAL — ${prop.proposal_no} (Order ${prop.order_no})`;
+  card.style.display = 'block';
+
+  const quotes = [1, 2, 3].map(slot => (prop.quotes || []).find(q => q.slot === slot) || {
+    slot, vendor_id: '', supplier_name: '', previous_po_no: '', previous_price: 0,
+    discount_allowed: '', quoted_items: [], price_variation: 'Firm',
+    packing_forwarding: '', freight: '', insurance: '', excise_duty: '',
+    gst_igst: '', discount: '', total_order_value: 0, delivery_terms: '',
+    payment_terms: '', penalty_clause: '', drawing_supplied: 'No',
+    test_certificate: 'No', other_terms: '', is_selected: 0
+  });
+
+  const vendorOptions = ['<option value="">— Pick Vendor (or type below) —</option>']
+    .concat((vendorsList || []).map(v => `<option value="${v.id}">${v.name}</option>`)).join('');
+
+  body.innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px">
+      <div class="form-group"><label>Department (ಇಲಾಖೆ)</label><input id="pe-dept" value="${prop.department || ''}"/></div>
+      <div class="form-group"><label>Source (ಮೂಲ)</label>
+        <select id="pe-source">
+          <option value="Indigenous" ${prop.source_type==='Indigenous'?'selected':''}>Indigenous (ಸ್ವದೇಶಿ)</option>
+          <option value="Import" ${prop.source_type==='Import'?'selected':''}>Import (ಆಮದು)</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Type Recommended</label>
+        <select id="pe-type-rec">
+          <option value="Standardised" ${prop.type_recommended==='Standardised'?'selected':''}>Standardised (ಪ್ರಮಾಣೀಕೃತ)</option>
+          <option value="Monopoly" ${prop.type_recommended==='Monopoly'?'selected':''}>Monopoly (ಏಕಸ್ವಾಮ್ಯ)</option>
+          <option value="Established" ${prop.type_recommended==='Established'?'selected':''}>Established (ಸ್ಥಾಪಿತ)</option>
+          <option value="Cheapest to Specification" ${prop.type_recommended==='Cheapest to Specification'?'selected':''}>Cheapest to Specification</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Enquiry Mode</label>
+        <select id="pe-enq-mode">
+          <option value="Written" ${prop.enquiry_mode==='Written'?'selected':''}>Written (ಲಿಖಿತ)</option>
+          <option value="Telex" ${prop.enquiry_mode==='Telex'?'selected':''}>Telex (ತಂತಿಮುದ್ರಾ)</option>
+          <option value="Telephone" ${prop.enquiry_mode==='Telephone'?'selected':''}>Telephone (ದೂರವಾಣಿ)</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Ref Type (PD/MPR/MD/WO)</label><input id="pe-ref-type" value="${prop.ref_type || 'MO'}"/></div>
+      <div class="form-group"><label>Ref No.</label><input id="pe-ref-no" value="${prop.ref_no || ''}"/></div>
+      <div class="form-group"><label>Ref Date</label><input id="pe-ref-date" value="${prop.ref_date || ''}"/></div>
+      <div class="form-group"><label>Remarks (ಷರಾ)</label><input id="pe-remarks" value="${prop.remarks || ''}"/></div>
+    </div>
+
+    <div style="font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-bottom:8px;letter-spacing:1px">MATERIAL REQUIREMENTS (SHORTFALL ITEMS)</div>
+    <table style="margin-bottom:24px">
+      <thead><tr><th>Description</th><th>Desn. Type</th><th>Annual Req</th><th>Re-order Lvl</th><th>Stock as at</th><th>Pending</th><th>QTY Proposed</th><th>Target Date</th></tr></thead>
+      <tbody>
+        ${(prop.items || []).map((it, idx) => `<tr>
+          <td><input id="pi-desc-${idx}" value="${it.description}" style="width:100%"/></td>
+          <td style="width:90px"><input id="pi-desn-${idx}" value="${it.desn_type || ''}" style="width:100%"/></td>
+          <td style="width:90px"><input id="pi-ann-${idx}" type="number" value="${it.annual_req}" style="width:100%"/></td>
+          <td style="width:90px"><input id="pi-reo-${idx}" type="number" value="${it.reorder_level}" style="width:100%"/></td>
+          <td style="width:90px"><input id="pi-stk-${idx}" type="number" value="${it.stock_as_at}" style="width:100%"/></td>
+          <td style="width:90px"><input id="pi-pen-${idx}" type="number" value="${it.qty_pending}" style="width:100%"/></td>
+          <td style="width:100px"><input id="pi-qty-${idx}" type="number" step="0.01" value="${it.qty_proposed}" style="width:100%"/></td>
+          <td style="width:130px"><input id="pi-tgt-${idx}" type="date" value="${it.target_date || ''}" style="width:100%"/></td>
+        </tr>`).join('')}
+      </tbody>
+    </table>
+
+    <div style="font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-bottom:8px;letter-spacing:1px">SUPPLIER QUOTES (UP TO 3 OPTIONAL — FORM 8077 PAGE 2)</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:20px">
+      ${quotes.map((q, sIdx) => `
+        <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:14px">
+          <div style="font-family:var(--font-display);font-size:14px;color:var(--accent);margin-bottom:10px">SUPPLIER ${sIdx + 1}</div>
+          <div class="form-group" style="margin-bottom:8px">
+            <label>Select from Vendors</label>
+            <select id="pq-vid-${sIdx}" onchange="onQuoteVendorSelect(${sIdx})">${vendorOptions}</select>
+          </div>
+          <div class="form-group" style="margin-bottom:8px"><label>Supplier M/s.</label><input id="pq-name-${sIdx}" value="${q.supplier_name || ''}" placeholder="Leave blank if unused"/></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Prev PO No/Date</label><input id="pq-prevpo-${sIdx}" value="${q.previous_po_no || ''}"/></div>
+            <div class="form-group"><label>Prev Price/Unit</label><input id="pq-prevpr-${sIdx}" type="number" value="${q.previous_price || 0}"/></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Total Order Value (Rs.)</label><input id="pq-total-${sIdx}" type="number" step="0.01" value="${q.total_order_value || 0}"/></div>
+            <div class="form-group"><label>GST / IGST %</label><input id="pq-gst-${sIdx}" value="${q.gst_igst || ''}" placeholder="e.g. 18%"/></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Price Variation</label><input id="pq-pv-${sIdx}" value="${q.price_variation || 'Firm'}"/></div>
+            <div class="form-group"><label>Discount</label><input id="pq-disc-${sIdx}" value="${q.discount || ''}"/></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Packing &amp; Fwd</label><input id="pq-pf-${sIdx}" value="${q.packing_forwarding || ''}"/></div>
+            <div class="form-group"><label>Freight</label><input id="pq-fr-${sIdx}" value="${q.freight || ''}"/></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Delivery Terms</label><input id="pq-deliv-${sIdx}" value="${q.delivery_terms || ''}" placeholder="FOR Hubli"/></div>
+            <div class="form-group"><label>Payment Terms</label><input id="pq-pay-${sIdx}" value="${q.payment_terms || ''}" placeholder="45 days"/></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+            <div class="form-group"><label>Drawing Supplied</label>
+              <select id="pq-draw-${sIdx}"><option value="No" ${q.drawing_supplied==='No'?'selected':''}>No</option><option value="Yes" ${q.drawing_supplied==='Yes'?'selected':''}>Yes</option></select>
+            </div>
+            <div class="form-group"><label>Test Certificate</label>
+              <select id="pq-tc-${sIdx}"><option value="No" ${q.test_certificate==='No'?'selected':''}>No</option><option value="Yes" ${q.test_certificate==='Yes'?'selected':''}>Yes</option></select>
+            </div>
+          </div>
+          <div class="form-group"><label>Other Terms / Penalty</label><input id="pq-other-${sIdx}" value="${q.other_terms || ''}"/></div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">
+      <div class="form-group"><label>Observation of Audit (Future Phase)</label><input id="pe-audit-notes" value="${prop.audit_notes || ''}" placeholder="Reserved for Audit"/></div>
+      <div class="form-group"><label>Reply of the Department (Future Phase)</label><input id="pe-dept-reply" value="${prop.dept_reply || ''}" placeholder="Reserved for Dept Reply"/></div>
+    </div>
+
+    ${canEdit ? `<div style="display:flex;gap:10px">
+      <button class="btn btn-primary" onclick="saveProposal(${prop.id})">💾 SAVE PROPOSAL &amp; QUOTES</button>
+      <button class="btn btn-ghost" onclick="printProposalForm8077(${prop.id})">🖨 PRINT FORM 8077</button>
+    </div>` : ''}
+  `;
+
+  quotes.forEach((q, sIdx) => {
+    const sel = document.getElementById(`pq-vid-${sIdx}`);
+    if (sel && q.vendor_id) sel.value = String(q.vendor_id);
+  });
+  card.scrollIntoView({ behavior: 'smooth' });
+}
+
+function onQuoteVendorSelect(sIdx) {
+  const vid = parseInt(document.getElementById(`pq-vid-${sIdx}`)?.value, 10);
+  const v = (vendorsList || []).find(x => x.id === vid);
+  if (v) document.getElementById(`pq-name-${sIdx}`).value = v.name;
+}
+
+async function saveProposal(id) {
+  const prop = proposalsList.find(p => p.id === id);
+  if (!prop) return;
+
+  const items = (prop.items || []).map((it, idx) => ({
+    material_id: it.material_id,
+    description: document.getElementById(`pi-desc-${idx}`).value.trim(),
+    unit: it.unit,
+    desn_type: document.getElementById(`pi-desn-${idx}`).value.trim(),
+    annual_req: parseFloat(document.getElementById(`pi-ann-${idx}`).value) || 0,
+    reorder_level: parseFloat(document.getElementById(`pi-reo-${idx}`).value) || 0,
+    stock_as_at: parseFloat(document.getElementById(`pi-stk-${idx}`).value) || 0,
+    qty_pending: parseFloat(document.getElementById(`pi-pen-${idx}`).value) || 0,
+    qty_proposed: parseFloat(document.getElementById(`pi-qty-${idx}`).value) || 0,
+    target_date: document.getElementById(`pi-tgt-${idx}`).value
+  }));
+
+  const quotes = [0, 1, 2].map(sIdx => ({
+    slot: sIdx + 1,
+    vendor_id: parseInt(document.getElementById(`pq-vid-${sIdx}`).value, 10) || null,
+    supplier_name: document.getElementById(`pq-name-${sIdx}`).value.trim(),
+    previous_po_no: document.getElementById(`pq-prevpo-${sIdx}`).value.trim(),
+    previous_price: parseFloat(document.getElementById(`pq-prevpr-${sIdx}`).value) || 0,
+    total_order_value: parseFloat(document.getElementById(`pq-total-${sIdx}`).value) || 0,
+    gst_igst: document.getElementById(`pq-gst-${sIdx}`).value.trim(),
+    price_variation: document.getElementById(`pq-pv-${sIdx}`).value.trim(),
+    discount: document.getElementById(`pq-disc-${sIdx}`).value.trim(),
+    packing_forwarding: document.getElementById(`pq-pf-${sIdx}`).value.trim(),
+    freight: document.getElementById(`pq-fr-${sIdx}`).value.trim(),
+    delivery_terms: document.getElementById(`pq-deliv-${sIdx}`).value.trim(),
+    payment_terms: document.getElementById(`pq-pay-${sIdx}`).value.trim(),
+    drawing_supplied: document.getElementById(`pq-draw-${sIdx}`).value,
+    test_certificate: document.getElementById(`pq-tc-${sIdx}`).value,
+    other_terms: document.getElementById(`pq-other-${sIdx}`).value.trim()
+  })).filter(q => q.supplier_name || q.vendor_id);
+
+  const body = {
+    department: document.getElementById('pe-dept').value.trim(),
+    source_type: document.getElementById('pe-source').value,
+    type_recommended: document.getElementById('pe-type-rec').value,
+    enquiry_mode: document.getElementById('pe-enq-mode').value,
+    ref_type: document.getElementById('pe-ref-type').value.trim(),
+    ref_no: document.getElementById('pe-ref-no').value.trim(),
+    ref_date: document.getElementById('pe-ref-date').value.trim(),
+    remarks: document.getElementById('pe-remarks').value.trim(),
+    audit_notes: document.getElementById('pe-audit-notes').value.trim(),
+    dept_reply: document.getElementById('pe-dept-reply').value.trim(),
+    items,
+    quotes
+  };
+
+  try {
+    const res = await fetch(`/api/proposals/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify(body)
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Save failed', 'error'); return; }
+    toast(`✓ Proposal ${prop.proposal_no} saved`, 'success');
+    await loadProposals();
+    editProposal(id);
+  } catch (e) {
+    toast('Server error', 'error');
+  }
+}
+
+async function deleteProposal(id) {
+  if (!confirm('Delete this Draft Purchase Proposal?')) return;
+  try {
+    const res = await fetch(`/api/proposals/${id}`, {
+      method: 'DELETE',
+      headers: { 'x-session-token': currentSession.token }
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Delete failed', 'error'); return; }
+    toast('Proposal deleted', 'info');
+    closeProposalEditor();
+    loadProposals();
+  } catch (e) {
+    toast('Server error', 'error');
+  }
+}
+
+function printProposalForm8077(id) {
+  const prop = proposalsList.find(p => p.id === id);
+  if (!prop) return;
+  const q = [1, 2, 3].map(s => (prop.quotes || []).find(x => x.slot === s) || {});
+  const itemsHtml = (prop.items || []).map((it, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td>${it.description} (${it.unit})</td>
+      <td>${it.desn_type || ''}</td>
+      <td>${it.annual_req || ''}</td>
+      <td>${it.reorder_level || ''}</td>
+      <td>${it.stock_as_at}</td>
+      <td>${it.qty_pending || 0}</td>
+      <td><strong>${it.qty_proposed}</strong></td>
+      <td>${it.target_date || ''}</td>
+    </tr>`).join('');
+
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/>
+  <title>Purchase Proposal ${prop.proposal_no} — NGEF (H) 00 1000 8077</title>
+  <style>
+    body{font-family:Arial,sans-serif;color:#111;margin:20px;font-size:11px}
+    table{width:100%;border-collapse:collapse;margin-bottom:10px}
+    th,td{border:1px solid #222;padding:5px 6px;text-align:left;vertical-align:top}
+    th{background:#f2f2f2;font-size:10px}
+    .hdr{display:flex;justify-content:space-between;border:1px solid #222;padding:8px;margin-bottom:8px}
+    .kn{display:block;font-size:9px;color:#333}
+    .page-break{page-break-before:always;margin-top:24px}
+    @media print{.no-print{display:none}}
+  </style></head><body>
+  <div class="hdr">
+    <div><strong>ಎನ್‌ಜಿಇಎಫ್ NGEF (HUBLI) Ltd.</strong><br><span class="kn">ಇಲಾಖೆ DEPT: ${prop.department}</span></div>
+    <div style="text-align:center"><strong style="font-size:14px">ಖರೀದಿ ಪ್ರಸ್ತಾವ PURCHASE PROPOSAL</strong><br><span class="kn">ಪೂರ್ಣ ಖರೀದಿಗೆ For Outright Purchase · ವ್ಯ.ನಿ./ಡಿ.ಜಿ.ಎಂ./ಎಂ.ಡಿ ಅನುಮೋದನೆಗೆ For approval of Manager/DGM/MD</span></div>
+    <div>ಸಂ. No.: <strong>${prop.proposal_no}</strong><br>ದಿನಾಂಕ Date: ${prop.created_at}</div>
+  </div>
+  <table>
+    <thead><tr>
+      <th><span class="kn">ಬಾಬು ಸಂ.</span>Item No</th>
+      <th><span class="kn">ವಸ್ತುಗಳ ವಿವರಣೆ</span>Description of Materials</th>
+      <th><span class="kn">ಮಾದರಿ</span>Desn. Type</th>
+      <th><span class="kn">ವಾರ್ಷಿಕ ಅಗತ್ಯತೆ</span>Annual Req.</th>
+      <th><span class="kn">ಮರು ಆದೇಶ ಮಟ್ಟ</span>Re-order Level</th>
+      <th><span class="kn">ದಾಸ್ತಾನು</span>Stock as at</th>
+      <th><span class="kn">ಬಾಕಿ ಆದೇಶ</span>Ordered Qty Pending</th>
+      <th><span class="kn">ಸೂಚಿತ ಪರಿಮಾಣ</span>QTY Proposed</th>
+      <th><span class="kn">ಗುರಿ ದಿನಾಂಕ</span>Target Date</th>
+    </tr></thead>
+    <tbody>${itemsHtml}</tbody>
+  </table>
+  <p><strong>ಮೂಲ Source:</strong> ${prop.source_type} &nbsp;|&nbsp; <strong>ಶಿಫಾರಸು ಮಾದರಿ Type recommended:</strong> ${prop.type_recommended} &nbsp;|&nbsp; <strong>Ref (${prop.ref_type}):</strong> ${prop.ref_no} (${prop.ref_date}) &nbsp;|&nbsp; <strong>ವಿಚಾರಣೆ Enquiry:</strong> ${prop.enquiry_mode}</p>
+  <p><strong>ಷರಾ Remarks:</strong> ${prop.remarks || '—'}</p>
+  <p style="font-size:10px;color:#444">NGEF (H) 00 1000 8077 &nbsp;·&nbsp; Status: ${prop.status}</p>
+
+  <div class="page-break"></div>
+  <h3 style="text-align:center;margin-bottom:8px">ಪೂರ್ಣ ಖರೀದಿಗೆ ಸೂಚಿತ ನಿಬಂಧನೆಗಳು ಮತ್ತು ಷರತ್ತುಗಳು<br>PROPOSED TERMS &amp; CONDITIONS FOR OUTRIGHT PURCHASE</h3>
+  <table>
+    <thead><tr>
+      <th>Terms / ಷರತ್ತುಗಳು</th>
+      <th>ಸರಬರಾಜುದಾರ Supplier 1<br>M/s. ${q[0].supplier_name || '—'}</th>
+      <th>ಸರಬರಾಜುದಾರ Supplier 2<br>M/s. ${q[1].supplier_name || '—'}</th>
+      <th>ಸರಬರಾಜುದಾರ Supplier 3<br>M/s. ${q[2].supplier_name || '—'}</th>
+    </tr></thead>
+    <tbody>
+      <tr><td>ಹಿಂದಿನ ಖರೀದಿ ಆದೇಶ Previous P.O. No. &amp; Date</td><td>${q[0].previous_po_no||''}</td><td>${q[1].previous_po_no||''}</td><td>${q[2].previous_po_no||''}</td></tr>
+      <tr><td>ಬೆಲೆ ವ್ಯತ್ಯಾಸ ನಿಯಮ Price Variation Clause</td><td>${q[0].price_variation||''}</td><td>${q[1].price_variation||''}</td><td>${q[2].price_variation||''}</td></tr>
+      <tr><td>ಪ್ಯಾಕಿಂಗ್ ಮತ್ತು ರವಾನೆ Packing &amp; Forwarding</td><td>${q[0].packing_forwarding||''}</td><td>${q[1].packing_forwarding||''}</td><td>${q[2].packing_forwarding||''}</td></tr>
+      <tr><td>ರವಾನೆ ಶುಲ್ಕ Freight to pay</td><td>${q[0].freight||''}</td><td>${q[1].freight||''}</td><td>${q[2].freight||''}</td></tr>
+      <tr><td>ಮಾರಾಟ ತೆರಿಗೆ GST / IGST %</td><td>${q[0].gst_igst||''}</td><td>${q[1].gst_igst||''}</td><td>${q[2].gst_igst||''}</td></tr>
+      <tr><td>ಸೋಡಿ Discount if any</td><td>${q[0].discount||''}</td><td>${q[1].discount||''}</td><td>${q[2].discount||''}</td></tr>
+      <tr><td><strong>ಆದೇಶದ ಒಟ್ಟು ಮೌಲ್ಯ Total Order Value Rs.</strong></td><td><strong>${q[0].total_order_value||''}</strong></td><td><strong>${q[1].total_order_value||''}</strong></td><td><strong>${q[2].total_order_value||''}</strong></td></tr>
+      <tr><td>ಬಟವಾಡೆ ಕಾಲ Time &amp; Terms of delivery</td><td>${q[0].delivery_terms||''}</td><td>${q[1].delivery_terms||''}</td><td>${q[2].delivery_terms||''}</td></tr>
+      <tr><td>ಸಂದಾಯದ ನಿಬಂಧನೆ Terms of payments</td><td>${q[0].payment_terms||''}</td><td>${q[1].payment_terms||''}</td><td>${q[2].payment_terms||''}</td></tr>
+      <tr><td>ನಕ್ಷೆ ಒದಗಿಸುವುದು Drawing to be Supplied</td><td>${q[0].drawing_supplied||''}</td><td>${q[1].drawing_supplied||''}</td><td>${q[2].drawing_supplied||''}</td></tr>
+      <tr><td>ಪರೀಕ್ಷಾ ಪ್ರಮಾಣ ಪತ್ರ Test Certificate</td><td>${q[0].test_certificate||''}</td><td>${q[1].test_certificate||''}</td><td>${q[2].test_certificate||''}</td></tr>
+      <tr><td>ಇತರ ನಿಬಂಧನೆ Other Terms</td><td>${q[0].other_terms||''}</td><td>${q[1].other_terms||''}</td><td>${q[2].other_terms||''}</td></tr>
+    </tbody>
+  </table>
+  <table>
+    <tr><th style="width:50%">ಲೆಕ್ಕ ಪರಿಶೋಧನೆ ಅವಲೋಕನ Observation of Audit</th><th>ಇಲಾಖೆಯ ಉತ್ತರ Reply of the Department</th></tr>
+    <tr><td style="height:48px">${prop.audit_notes || ''}</td><td>${prop.dept_reply || ''}</td></tr>
+  </table>
+  <div style="display:flex;justify-content:space-between;margin-top:36px">
+    <span>ನಿರ್ವಾಹಕರು MANAGER</span>
+    <span>ಉಪ ಸಹಾಯಕ ನಿರ್ವಾಹಕರು Dy./Asst. Manager</span>
+  </div>
+  <script>window.onload=()=>window.print();<\/script>
+  </body></html>`;
+
+  const w = window.open('', '_blank');
+  w.document.write(html);
+  w.document.close();
 }
 </script>
 </body>

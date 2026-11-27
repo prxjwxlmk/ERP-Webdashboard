@@ -207,6 +207,74 @@ db.exec(`
     tagged_qty    REAL    NOT NULL DEFAULT 0,
     shortfall_qty REAL    NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS purchase_proposals (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_no      TEXT    NOT NULL UNIQUE,
+    order_id         INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    order_no         TEXT    NOT NULL,
+    department       TEXT    NOT NULL DEFAULT 'Motor Manufacturing',
+    source_type      TEXT    NOT NULL DEFAULT 'Indigenous',
+    type_recommended TEXT    NOT NULL DEFAULT 'Standardised',
+    ref_type         TEXT    NOT NULL DEFAULT 'WO',
+    ref_no           TEXT    NOT NULL DEFAULT '',
+    ref_date         TEXT    NOT NULL DEFAULT '',
+    enquiry_mode     TEXT    NOT NULL DEFAULT 'Written',
+    enquiry_summary  TEXT    NOT NULL DEFAULT '{}',
+    import_details   TEXT    NOT NULL DEFAULT '{}',
+    remarks          TEXT    NOT NULL DEFAULT '',
+    status           TEXT    NOT NULL DEFAULT 'Draft',
+    approved_by      TEXT    NOT NULL DEFAULT '',
+    approved_at      TEXT    NOT NULL DEFAULT '',
+    audit_status     TEXT    NOT NULL DEFAULT 'not_required',
+    audit_notes      TEXT    NOT NULL DEFAULT '',
+    dept_reply       TEXT    NOT NULL DEFAULT '',
+    created_by       TEXT    NOT NULL DEFAULT '—',
+    created_at       TEXT    NOT NULL,
+    updated_at       TEXT    NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS purchase_proposal_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_id   INTEGER NOT NULL REFERENCES purchase_proposals(id) ON DELETE CASCADE,
+    material_id   INTEGER NOT NULL,
+    description   TEXT    NOT NULL,
+    unit          TEXT    NOT NULL DEFAULT '',
+    desn_type     TEXT    NOT NULL DEFAULT '',
+    annual_req    REAL    NOT NULL DEFAULT 0,
+    reorder_level REAL    NOT NULL DEFAULT 0,
+    stock_as_at   REAL    NOT NULL DEFAULT 0,
+    qty_pending   REAL    NOT NULL DEFAULT 0,
+    qty_proposed  REAL    NOT NULL,
+    target_date   TEXT    NOT NULL DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS purchase_proposal_quotes (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_id        INTEGER NOT NULL REFERENCES purchase_proposals(id) ON DELETE CASCADE,
+    slot               INTEGER NOT NULL,
+    vendor_id          INTEGER,
+    supplier_name      TEXT    NOT NULL DEFAULT '',
+    previous_po_no     TEXT    NOT NULL DEFAULT '',
+    previous_price     REAL    NOT NULL DEFAULT 0,
+    discount_allowed   TEXT    NOT NULL DEFAULT '',
+    quoted_items       TEXT    NOT NULL DEFAULT '[]',
+    price_variation    TEXT    NOT NULL DEFAULT 'Firm',
+    packing_forwarding TEXT    NOT NULL DEFAULT '',
+    freight            TEXT    NOT NULL DEFAULT '',
+    insurance          TEXT    NOT NULL DEFAULT '',
+    excise_duty        TEXT    NOT NULL DEFAULT '',
+    gst_igst           TEXT    NOT NULL DEFAULT '',
+    discount           TEXT    NOT NULL DEFAULT '',
+    total_order_value  REAL    NOT NULL DEFAULT 0,
+    delivery_terms     TEXT    NOT NULL DEFAULT '',
+    payment_terms      TEXT    NOT NULL DEFAULT '',
+    penalty_clause     TEXT    NOT NULL DEFAULT '',
+    drawing_supplied   TEXT    NOT NULL DEFAULT 'No',
+    test_certificate   TEXT    NOT NULL DEFAULT 'No',
+    other_terms        TEXT    NOT NULL DEFAULT '',
+    is_selected        INTEGER NOT NULL DEFAULT 0
+  );
 `);
 
 // ── Add image and type columns to existing tables if missing ──────
@@ -1331,6 +1399,202 @@ app.post('/api/orders/:id/cancel', requireAuth(['admin', 'marketing']), (req, re
 });
 
 // ════════════════════════════════════════════════════
+// PURCHASE PROPOSALS ROUTES (Phase 3 — Form 8077)
+// ════════════════════════════════════════════════════
+
+function getFullProposal(id) {
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return null;
+  prop.items = db.prepare('SELECT * FROM purchase_proposal_items WHERE proposal_id=? ORDER BY id').all(id);
+  prop.quotes = db.prepare('SELECT * FROM purchase_proposal_quotes WHERE proposal_id=? ORDER BY slot').all(id)
+    .map(q => ({ ...q, quoted_items: JSON.parse(q.quoted_items || '[]') }));
+  prop.enquiry_summary = JSON.parse(prop.enquiry_summary || '{}');
+  prop.import_details = JSON.parse(prop.import_details || '{}');
+  return prop;
+}
+
+app.get('/api/proposals', requireAuth(null), (req, res) => {
+  try {
+    const props = db.prepare('SELECT id FROM purchase_proposals ORDER BY id DESC').all();
+    res.json(props.map(p => getFullProposal(p.id)));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/proposals/from-order/:orderId', requireAuth(['admin', 'marketing', 'procurement']), (req, res) => {
+  const orderId = parseInt(req.params.orderId, 10);
+  const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.status === 'Cancelled') return res.status(400).json({ error: 'Cannot create proposal for a cancelled order' });
+
+  const existing = db.prepare("SELECT id FROM purchase_proposals WHERE order_id=? AND status != 'Rejected'").get(orderId);
+  if (existing) {
+    return res.json({ success: true, existing: true, proposal: getFullProposal(existing.id) });
+  }
+
+  const shortfalls = db.prepare('SELECT * FROM order_bom WHERE order_id=? AND shortfall_qty > 0 ORDER BY id').all(orderId);
+  if (!shortfalls.length) {
+    return res.status(400).json({ error: 'This order has no material shortfalls' });
+  }
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  const targetDate = order.delivery_confirmed || order.delivery_requested || '';
+
+  const createTx = db.transaction(() => {
+    const proposalNo = allocateNextNumber('proposal');
+    const propRes = db.prepare(`
+      INSERT INTO purchase_proposals (
+        proposal_no, order_id, order_no, ref_type, ref_no, ref_date,
+        status, created_by, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?)
+    `).run(proposalNo, order.id, order.order_no, 'MO', order.order_no, order.created_at, 'Draft', who, now, now);
+
+    const proposalId = propRes.lastInsertRowid;
+    const insItem = db.prepare(`
+      INSERT INTO purchase_proposal_items (
+        proposal_id, material_id, description, unit, desn_type,
+        annual_req, reorder_level, stock_as_at, qty_pending, qty_proposed, target_date
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    `);
+
+    for (const s of shortfalls) {
+      const mat = db.prepare('SELECT qty, min_qty FROM materials WHERE id=?').get(s.material_id);
+      insItem.run(
+        proposalId, s.material_id, s.material_name, s.unit, '',
+        0, mat ? mat.min_qty : 0, mat ? mat.qty : 0, 0, s.shortfall_qty, targetDate
+      );
+    }
+
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Created Purchase Proposal ${proposalNo} from Order ${order.order_no} (${shortfalls.length} item(s))`, who
+    );
+
+    return proposalId;
+  });
+
+  try {
+    const proposalId = createTx();
+    res.json({ success: true, existing: false, proposal: getFullProposal(proposalId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/proposals/:id', requireAuth(['admin', 'procurement', 'marketing']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+
+  const {
+    department = prop.department,
+    source_type = prop.source_type,
+    type_recommended = prop.type_recommended,
+    ref_type = prop.ref_type,
+    ref_no = prop.ref_no,
+    ref_date = prop.ref_date,
+    enquiry_mode = prop.enquiry_mode,
+    enquiry_summary = {},
+    import_details = {},
+    remarks = prop.remarks,
+    audit_notes = prop.audit_notes,
+    dept_reply = prop.dept_reply,
+    items = [],
+    quotes = []
+  } = req.body;
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+
+  const updateTx = db.transaction(() => {
+    db.prepare(`
+      UPDATE purchase_proposals SET
+        department=?, source_type=?, type_recommended=?, ref_type=?, ref_no=?, ref_date=?,
+        enquiry_mode=?, enquiry_summary=?, import_details=?, remarks=?,
+        audit_notes=?, dept_reply=?, updated_at=?
+      WHERE id=?
+    `).run(
+      department, source_type, type_recommended, ref_type, ref_no, ref_date,
+      enquiry_mode, JSON.stringify(enquiry_summary), JSON.stringify(import_details), remarks,
+      audit_notes, dept_reply, now, id
+    );
+
+    if (Array.isArray(items) && items.length) {
+      db.prepare('DELETE FROM purchase_proposal_items WHERE proposal_id=?').run(id);
+      const insItem = db.prepare(`
+        INSERT INTO purchase_proposal_items (
+          proposal_id, material_id, description, unit, desn_type,
+          annual_req, reorder_level, stock_as_at, qty_pending, qty_proposed, target_date
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      `);
+      for (const it of items) {
+        insItem.run(
+          id, it.material_id || 0, it.description || '', it.unit || '', it.desn_type || '',
+          parseFloat(it.annual_req) || 0, parseFloat(it.reorder_level) || 0,
+          parseFloat(it.stock_as_at) || 0, parseFloat(it.qty_pending) || 0,
+          parseFloat(it.qty_proposed) || 0, it.target_date || ''
+        );
+      }
+    }
+
+    if (Array.isArray(quotes)) {
+      db.prepare('DELETE FROM purchase_proposal_quotes WHERE proposal_id=?').run(id);
+      const insQ = db.prepare(`
+        INSERT INTO purchase_proposal_quotes (
+          proposal_id, slot, vendor_id, supplier_name, previous_po_no, previous_price,
+          discount_allowed, quoted_items, price_variation, packing_forwarding, freight,
+          insurance, excise_duty, gst_igst, discount, total_order_value,
+          delivery_terms, payment_terms, penalty_clause, drawing_supplied, test_certificate,
+          other_terms, is_selected
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `);
+      for (const q of quotes.slice(0, 3)) {
+        if (!q.supplier_name && !q.vendor_id) continue;
+        insQ.run(
+          id, q.slot || 1, q.vendor_id || null, q.supplier_name || '',
+          q.previous_po_no || '', parseFloat(q.previous_price) || 0, q.discount_allowed || '',
+          JSON.stringify(q.quoted_items || []), q.price_variation || 'Firm',
+          q.packing_forwarding || '', q.freight || '', q.insurance || '',
+          q.excise_duty || '', q.gst_igst || '', q.discount || '',
+          parseFloat(q.total_order_value) || 0, q.delivery_terms || '', q.payment_terms || '',
+          q.penalty_clause || '', q.drawing_supplied || 'No', q.test_certificate || 'No',
+          q.other_terms || '', q.is_selected ? 1 : 0
+        );
+      }
+    }
+
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Updated Purchase Proposal ${prop.proposal_no}`, who
+    );
+  });
+
+  try {
+    updateTx();
+    res.json({ success: true, proposal: getFullProposal(id) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/proposals/:id', requireAuth(['admin']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+  if (prop.status !== 'Draft') return res.status(400).json({ error: 'Only Draft proposals can be deleted' });
+  try {
+    db.prepare('DELETE FROM purchase_proposals WHERE id=?').run(id);
+    const now = new Date().toLocaleString('en-IN');
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Deleted Draft Proposal ${prop.proposal_no}`, req.session.label
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ════════════════════════════════════════════════════
 // MIGRATION — Import data.json into SQLite (one-time)
 // ════════════════════════════════════════════════════
 app.post('/api/migrate', requireAuth(['admin']), (req, res) => {
@@ -1454,7 +1718,7 @@ app.listen(PORT, '0.0.0.0', () => {
   queueAlertCheck('startup');
   console.log('');
   console.log('  ╔════════════════════════════════════════════╗');
-  console.log('  ║   MOTORSTOCK — Server v5.2 (Phase 2)        ║');
+  console.log('  ║   MOTORSTOCK — Server v5.3 (Phase 3)        ║');
   console.log('  ╠════════════════════════════════════════════╣');
   console.log(`  ║  Local  : http://localhost:${PORT}             ║`);
   console.log(`  ║  Network: http://${getLocalIP()}:${PORT}         ║`);
