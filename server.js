@@ -1898,7 +1898,7 @@ app.post('/api/pos/from-proposal/:proposalId', requireAuth(['admin', 'procuremen
         total_value, status, notes, created_by, created_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     `).run(
-      poNo, prop.id, prop.proposal_no, prop.order_id, prop.order_no,
+      poNo, prop.id, prop.proposal_no, prop.order_id || 0, prop.order_no || 'GENERAL',
       vendor_id || selectedQuote?.vendor_id || null,
       finalVendorName,
       payment_terms || selectedQuote?.payment_terms || '',
@@ -1966,9 +1966,31 @@ app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => 
       db.prepare('UPDATE purchase_order_items SET qty_received = ROUND(qty_received + ?, 3) WHERE id = ?')
         .run(r.qty, poItem.id);
 
+      let allocatedToOrder = 0;
+      let stockYardQty = r.qty;
+
       if (poItem.material_id) {
-        db.prepare('UPDATE materials SET qty = ROUND(qty + ?, 3) WHERE id = ?')
-          .run(r.qty, poItem.material_id);
+        if (po.order_id > 0) {
+          const bomLine = db.prepare(
+            'SELECT id, shortfall_qty FROM order_bom WHERE order_id=? AND material_id=? AND shortfall_qty > 0'
+          ).get(po.order_id, poItem.material_id);
+          if (bomLine) {
+            allocatedToOrder = Math.round(Math.min(r.qty, bomLine.shortfall_qty) * 1000) / 1000;
+            stockYardQty = Math.round(Math.max(0, r.qty - allocatedToOrder) * 1000) / 1000;
+            db.prepare(
+              'UPDATE order_bom SET tagged_qty = ROUND(tagged_qty + ?, 3), shortfall_qty = MAX(0, ROUND(shortfall_qty - ?, 3)) WHERE id = ?'
+            ).run(allocatedToOrder, allocatedToOrder, bomLine.id);
+          }
+        }
+
+        if (stockYardQty > 0) {
+          db.prepare('UPDATE materials SET qty = ROUND(qty + ?, 3) WHERE id = ?')
+            .run(stockYardQty, poItem.material_id);
+        }
+
+        const splitNote = allocatedToOrder > 0
+          ? `${po.po_no} (Order ${po.order_no}: ${allocatedToOrder}, Stock Yard: ${stockYardQty})`
+          : `Against ${po.po_no}`;
 
         db.prepare(`
           INSERT INTO stock_in (material_id, material_name, qty_received, invoice_no, received_date, timestamp, received_by, notes)
@@ -1981,15 +2003,26 @@ app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => 
           received_date,
           now,
           who,
-          notes ? `${po.po_no} — ${notes}` : `Against ${po.po_no}`
+          notes ? `${splitNote} — ${notes}` : splitNote
         );
       }
 
+      const logDetail = allocatedToOrder > 0
+        ? ` (${allocatedToOrder} tagged to ${po.order_no}, ${stockYardQty} to Stock Yard)`
+        : ' (to Stock Yard)';
+
       db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
         now, 'restock',
-        `PO Receipt (${po.po_no}): ${poItem.description} +${r.qty} ${poItem.unit}${invoice_no ? ' · Invoice: ' + invoice_no : ''}`,
+        `PO Receipt (${po.po_no}): ${poItem.description} +${r.qty} ${poItem.unit}${logDetail}${invoice_no ? ' · Invoice: ' + invoice_no : ''}`,
         who
       );
+    }
+
+    if (po.order_id > 0) {
+      const remShort = db.prepare('SELECT COUNT(*) AS cnt FROM order_bom WHERE order_id=? AND shortfall_qty > 0').get(po.order_id);
+      if (remShort && remShort.cnt === 0) {
+        db.prepare("UPDATE orders SET status='Ready' WHERE id=? AND status='Shortfall - Proposal Needed'").run(po.order_id);
+      }
     }
 
     const updatedItems = db.prepare('SELECT qty_ordered, qty_received FROM purchase_order_items WHERE po_id=?').all(poId);
