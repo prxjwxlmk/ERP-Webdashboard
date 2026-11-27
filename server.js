@@ -306,6 +306,24 @@ db.exec(`
     qty_received REAL    NOT NULL DEFAULT 0,
     unit_price   REAL    NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS work_orders (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    wo_no           TEXT    NOT NULL UNIQUE,
+    order_id        INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    order_no        TEXT    NOT NULL,
+    customer_name   TEXT    NOT NULL,
+    motor_id        INTEGER NOT NULL,
+    motor_name      TEXT    NOT NULL,
+    motor_no        TEXT    NOT NULL DEFAULT '',
+    qty             INTEGER NOT NULL,
+    specs           TEXT    NOT NULL DEFAULT '{}',
+    handover_log    TEXT    NOT NULL DEFAULT '{}',
+    status          TEXT    NOT NULL DEFAULT 'Issued',
+    issued_by       TEXT    NOT NULL DEFAULT '—',
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL
+  );
 `);
 
 // ── Add image and type columns to existing tables if missing ──────
@@ -1861,6 +1879,148 @@ app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => 
 });
 
 // ════════════════════════════════════════════════════
+// WORK ORDERS ROUTES (Phase 5 — Form 8267)
+// ════════════════════════════════════════════════════
+
+const WO_DEPTS = ['MKT', 'D&D', 'PSC', 'W/S', 'P&P', 'A/S', 'QST'];
+
+function defaultHandoverLog() {
+  const log = {};
+  for (const d of WO_DEPTS) log[d] = { recd: '', desp: '', sign: '' };
+  return log;
+}
+
+function hydrateWO(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    specs: JSON.parse(row.specs || '{}'),
+    handover_log: { ...defaultHandoverLog(), ...JSON.parse(row.handover_log || '{}') }
+  };
+}
+
+app.get('/api/work-orders', requireAuth(null), (req, res) => {
+  try {
+    const rows = db.prepare('SELECT * FROM work_orders ORDER BY id DESC').all();
+    res.json(rows.map(hydrateWO));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/work-orders/from-order/:orderId', requireAuth(['admin', 'marketing']), (req, res) => {
+  const orderId = parseInt(req.params.orderId, 10);
+  const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+  if (!order) return res.status(404).json({ error: 'Order not found' });
+  if (order.status === 'Cancelled') return res.status(400).json({ error: 'Cannot issue Work Order for a cancelled order' });
+
+  let splits = Array.isArray(req.body.splits) ? req.body.splits : [req.body.qty || order.qty];
+  splits = splits.map(n => parseInt(n, 10)).filter(n => n > 0);
+  if (!splits.length) return res.status(400).json({ error: 'Enter at least one valid Work Order quantity' });
+
+  const existingQtyRow = db.prepare("SELECT COALESCE(SUM(qty), 0) AS total FROM work_orders WHERE order_id=? AND status != 'Cancelled'").get(orderId);
+  const alreadyAllocated = existingQtyRow ? existingQtyRow.total : 0;
+  const requestedTotal = splits.reduce((a, b) => a + b, 0);
+  if (alreadyAllocated + requestedTotal > order.qty) {
+    return res.status(400).json({
+      error: `Split total (${requestedTotal}) + existing (${alreadyAllocated}) exceeds order qty (${order.qty})`
+    });
+  }
+
+  const motor = db.prepare('SELECT * FROM motors WHERE id=?').get(order.motor_id);
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  const baseSpecs = {
+    type: motor ? motor.name : order.motor_name,
+    output_hp: motor ? motor.power : '',
+    table_of_dimensions: motor ? motor.frame : '',
+    customer_code: order.customer_code,
+    customer_order_no: order.customer_order_no,
+    customer_order_date: order.customer_order_date,
+    quotation_no: order.quotation_no,
+    quotation_date: order.quotation_date,
+    unit_price: order.unit_price,
+    delivery_requested: order.delivery_requested,
+    delivery_confirmed: order.delivery_confirmed,
+    wo_set_note: splits.length > 1 ? `Split into ${splits.length} W.O.s` : ''
+  };
+
+  const created = [];
+  const createTx = db.transaction(() => {
+    const ins = db.prepare(`
+      INSERT INTO work_orders (
+        wo_no, order_id, order_no, customer_name, motor_id, motor_name,
+        motor_no, qty, specs, handover_log, status, issued_by, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `);
+
+    for (const q of splits) {
+      const woNo = allocateNextNumber('work_order');
+      const r = ins.run(
+        woNo, order.id, order.order_no, order.customer_name, order.motor_id, order.motor_name,
+        '', q, JSON.stringify(baseSpecs), JSON.stringify(defaultHandoverLog()),
+        'Issued', who, now, now
+      );
+      created.push(hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(r.lastInsertRowid)));
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+        now, 'produce', `Issued Work Order ${woNo} (${q}× ${order.motor_name}) for ${order.order_no}`, who
+      );
+    }
+  });
+
+  try {
+    createTx();
+    res.json({ success: true, workOrders: created });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/work-orders/:id', requireAuth(['admin', 'marketing', 'production']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  if (!wo) return res.status(404).json({ error: 'Work Order not found' });
+
+  const { motor_no = wo.motor_no, status = wo.status, specs = {} } = req.body;
+  const now = new Date().toLocaleString('en-IN');
+  const mergedSpecs = { ...JSON.parse(wo.specs || '{}'), ...specs };
+
+  db.prepare('UPDATE work_orders SET motor_no=?, status=?, specs=?, updated_at=? WHERE id=?')
+    .run(motor_no, status, JSON.stringify(mergedSpecs), now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `Updated Work Order ${wo.wo_no} specs/status (${status})`, req.session.label
+  );
+  res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
+});
+
+app.post('/api/work-orders/:id/handover', requireAuth(['admin', 'marketing', 'production']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  if (!wo) return res.status(404).json({ error: 'Work Order not found' });
+
+  const { handover_log = {}, status } = req.body;
+  const current = { ...defaultHandoverLog(), ...JSON.parse(wo.handover_log || '{}') };
+  for (const d of WO_DEPTS) {
+    if (handover_log[d]) {
+      current[d] = {
+        recd: String(handover_log[d].recd || ''),
+        desp: String(handover_log[d].desp || ''),
+        sign: String(handover_log[d].sign || '')
+      };
+    }
+  }
+  const nextStatus = status || wo.status;
+  const now = new Date().toLocaleString('en-IN');
+
+  db.prepare('UPDATE work_orders SET handover_log=?, status=?, updated_at=? WHERE id=?')
+    .run(JSON.stringify(current), nextStatus, now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `Updated department handover log for ${wo.wo_no} (${nextStatus})`, req.session.label
+  );
+  res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
+});
+
+// ════════════════════════════════════════════════════
 // MIGRATION — Import data.json into SQLite (one-time)
 // ════════════════════════════════════════════════════
 app.post('/api/migrate', requireAuth(['admin']), (req, res) => {
@@ -1984,7 +2144,7 @@ app.listen(PORT, '0.0.0.0', () => {
   queueAlertCheck('startup');
   console.log('');
   console.log('  ╔════════════════════════════════════════════╗');
-  console.log('  ║   MOTORSTOCK — Server v5.4 (Phase 4)        ║');
+  console.log('  ║   MOTORSTOCK — Server v5.5 (Phase 5)        ║');
   console.log('  ╠════════════════════════════════════════════╣');
   console.log(`  ║  Local  : http://localhost:${PORT}             ║`);
   console.log(`  ║  Network: http://${getLocalIP()}:${PORT}         ║`);

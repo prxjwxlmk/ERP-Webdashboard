@@ -299,7 +299,7 @@ select option { background:var(--surface2); }
   <div class="login-box">
     <div class="login-header">
       <div class="login-logo">NGEF (HUBLI) Ltd.</div>
-      <div class="login-tagline">Motor Manufacturing Inventory · v5.4</div>
+      <div class="login-tagline">Motor Manufacturing Inventory · v5.5</div>
     </div>
     <div class="login-body">
       <div class="login-error" id="login-error"></div>
@@ -348,7 +348,7 @@ select option { background:var(--surface2); }
 <nav class="sidebar">
   <div class="logo">
     <div class="logo-title">NGEF (HUBLI) Ltd.</div>
-    <div class="logo-sub">Mfg. Inventory v5.4</div>
+    <div class="logo-sub">Mfg. Inventory v5.5</div>
   </div>
   <div class="nav">
     <div class="nav-item active" id="nav-dashboard"  onclick="showSection('dashboard')">
@@ -371,6 +371,9 @@ select option { background:var(--surface2); }
     </div>
     <div class="nav-item hidden" id="nav-pos" onclick="showSection('pos')">
       <span class="nav-icon">🧾</span> Purchase Orders
+    </div>
+    <div class="nav-item hidden" id="nav-workorders" onclick="showSection('workorders')">
+      <span class="nav-icon">🛠</span> Work Orders
     </div>
     <div class="nav-item" id="nav-production" onclick="showSection('production')">
       <span class="nav-icon">◉</span> Production Entry
@@ -1019,6 +1022,33 @@ select option { background:var(--surface2); }
       </div>
     </div>
 
+    <!-- ── WORK ORDERS (Phase 5 — Form 8267) ── -->
+    <div class="section" id="sec-workorders">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🛠 WORKS ORDERS FOR INDUCTION MOTORS (FORM 8267)</div>
+          <span id="wo-count" style="font-size:12px;color:var(--muted);font-family:var(--font-mono)"></span>
+        </div>
+        <div class="card-search-row">
+          <input id="wo-search" placeholder="Search by WO no, MO/Order no, customer, motor, status..." oninput="renderWorkOrdersList()"/>
+        </div>
+        <div id="workorders-list-wrap">
+          <div class="empty-state"><div class="empty-icon">🛠</div>No Work Orders issued yet. Open Orders and click "Issue WO" (supports splitting).</div>
+        </div>
+      </div>
+
+      <div class="card" id="wo-editor-card" style="display:none;">
+        <div class="card-header">
+          <div class="card-title" id="wo-editor-title">WORK ORDER SPECS &amp; HANDOVER</div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-ghost btn-sm" onclick="printWorkOrderForm8267(editingWoId)">🖨 Print Form 8267 (Kannada/EN)</button>
+            <button class="btn btn-ghost btn-sm" onclick="closeWOEditor()">✕ Close</button>
+          </div>
+        </div>
+        <div id="wo-editor-body" style="padding:20px;"></div>
+      </div>
+    </div>
+
     <!-- ── VENDORS ── -->
     <div class="section" id="sec-vendors">
       <div class="card" id="add-vendor-card">
@@ -1158,13 +1188,13 @@ let currentSession = null; // { token, role, label }
 
 // Role permissions
 const ROLE_CONFIG = {
-  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','pos','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
-  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','pos','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  procurement: { nav:['dashboard','inventory','orders','proposals','pos','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  md:          { nav:['dashboard','inventory','orders','proposals','pos','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  store:       { nav:['dashboard','inventory','stockin','orders','proposals','pos','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
-  production:  { nav:['dashboard','inventory','orders','production','process','log','reports'], canEdit:false, canProduce:true,  canAddMotor:false, canClearLog:false, canStockIn:false },
-  viewer:      { nav:['dashboard','inventory','orders','proposals','pos','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','pos','workorders','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
+  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','pos','workorders','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  procurement: { nav:['dashboard','inventory','orders','proposals','pos','workorders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  md:          { nav:['dashboard','inventory','orders','proposals','pos','workorders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  store:       { nav:['dashboard','inventory','stockin','orders','proposals','pos','workorders','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
+  production:  { nav:['dashboard','inventory','orders','workorders','production','process','log','reports'], canEdit:false, canProduce:true,  canAddMotor:false, canClearLog:false, canStockIn:false },
+  viewer:      { nav:['dashboard','inventory','orders','proposals','pos','workorders','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
 };
 
 async function doLogin() {
@@ -1246,7 +1276,7 @@ function applyRoleUI() {
   document.getElementById('sidebar-footer').textContent = `${label} · ⚙ Motor Manufacturing`;
 
   // Show/hide nav items by role
-  const allNavIds = ['dashboard','inventory','stockin','motors','orders','proposals','pos','production','process','vendors','log','reports','alerts','settings'];
+  const allNavIds = ['dashboard','inventory','stockin','motors','orders','proposals','pos','workorders','production','process','vendors','log','reports','alerts','settings'];
   allNavIds.forEach(id => {
     const el = document.getElementById('nav-' + id);
     if (!el) return;
@@ -1479,6 +1509,7 @@ const pageMeta = {
   orders:      ['ORDERS',           'Book orders, customize order BOM, tag available stock & track shortfalls'],
   proposals:   ['PURCHASE PROPOSALS', 'Draft proposals from order shortfalls, compare up to 3 supplier quotes (Form 8077)'],
   pos:         ['PURCHASE ORDERS',    'Raise POs from approved proposals and receive goods into stock'],
+  workorders:  ['WORK ORDERS',        'Issue & split Work Orders (Form 8267), edit motor specs, track dept handovers'],
   vendors:     ['VENDORS',          'Manage approved vendor directory'],
   settings:    ['SETTINGS',         'Configure numbering formats and system options — Admin only'],
 };
@@ -1509,6 +1540,7 @@ function showSection(id) {
   if (id === 'orders')      initOrdersSection();
   if (id === 'proposals')   initProposalsSection();
   if (id === 'pos')         initPOSection();
+  if (id === 'workorders')  initWorkOrdersSection();
   if (id === 'vendors')     loadVendors();
   if (id === 'settings')    loadNumberingSettings();
 }
@@ -2599,7 +2631,7 @@ function exportPDF(type) {
     <tbody>${dataRows}</tbody>
   </table>
   <div class="footer">
-    <span>NGEF (HUBLI) Ltd. · MotorStock v5.4 · Confidential</span>
+    <span>NGEF (HUBLI) Ltd. · MotorStock v5.5 · Confidential</span>
     <span>Exported: ${now}</span>
   </div>
   <script>window.onload=()=>{window.print();}<\/script>
@@ -3345,6 +3377,7 @@ function renderOrdersList() {
       <td style="display:flex;gap:6px;justify-content:flex-end">
         <button class="btn btn-ghost btn-sm" onclick="toggleOrderDetails(${o.id})">${expandedOrderId === o.id ? 'Hide' : 'BOM'}</button>
         ${canProp && o.status === 'Shortfall - Proposal Needed' ? `<button class="btn btn-primary btn-sm" onclick="generateProposalFromOrder(${o.id})">Proposal</button>` : ''}
+        ${canCancel && o.status !== 'Cancelled' ? `<button class="btn btn-ghost btn-sm" onclick="issueWorkOrderPrompt(${o.id})">Issue WO</button>` : ''}
         ${canCancel && o.status !== 'Cancelled' ? `<button class="btn btn-danger btn-sm" onclick="cancelOrder(${o.id})">Cancel</button>` : ''}
       </td>
     </tr>${detailRow}`;
@@ -4017,6 +4050,350 @@ function printPO(poId) {
   <p><strong>Total Order Value:</strong> Rs. ${po.total_value || 0}</p>
   <p><strong>Notes:</strong> ${po.notes || '—'}</p>
   <script>window.onload=()=>window.print();<\/script></body></html>`;
+  const w = window.open('', '_blank');
+  w.document.write(html);
+  w.document.close();
+}
+
+// ════════════════════════════════════════════════════
+// WORK ORDERS, SPLITTING & HANDOVER LOG (Phase 5 — Form 8267)
+// ════════════════════════════════════════════════════
+let workOrdersList = [];
+let editingWoId = null;
+const WO_DEPTS = ['MKT', 'D&D', 'PSC', 'W/S', 'P&P', 'A/S', 'QST'];
+
+async function issueWorkOrderPrompt(orderId) {
+  const order = ordersList.find(o => o.id === orderId);
+  if (!order) return;
+  const input = prompt(
+    `Issue Work Order(s) for ${order.order_no} (Total Qty: ${order.qty}).\n` +
+    `Enter a single qty or comma-separated split quantities (e.g. "5, 5"):`,
+    String(order.qty)
+  );
+  if (input === null) return;
+  const splits = input.split(',').map(s => parseInt(s.trim(), 10)).filter(n => n > 0);
+  if (!splits.length) { toast('Enter valid Work Order quantities', 'error'); return; }
+
+  try {
+    const res = await fetch(`/api/work-orders/from-order/${orderId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ splits })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Could not issue Work Order', 'error'); return; }
+    toast(`✓ Issued ${data.workOrders.length} Work Order(s)`, 'success');
+    showSection('workorders');
+    await initWorkOrdersSection();
+    if (data.workOrders[0]) editWorkOrder(data.workOrders[0].id);
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function initWorkOrdersSection() {
+  if (!currentSession || currentSession.token === 'offline') return;
+  try {
+    const res = await fetch('/api/work-orders', { headers: { 'x-session-token': currentSession.token } });
+    if (res.status === 401) { doLogout(); return; }
+    workOrdersList = await res.json();
+    renderWorkOrdersList();
+  } catch (e) {
+    document.getElementById('workorders-list-wrap').innerHTML =
+      '<div class="empty-state"><div class="empty-icon">🛠</div>Could not load Work Orders</div>';
+  }
+}
+
+function renderWorkOrdersList() {
+  const wrap = document.getElementById('workorders-list-wrap');
+  const countEl = document.getElementById('wo-count');
+  const search = (document.getElementById('wo-search')?.value || '').trim().toLowerCase();
+  const canEdit = currentSession && ['admin', 'marketing', 'production'].includes(currentSession.role);
+
+  let filtered = workOrdersList;
+  if (search) {
+    filtered = filtered.filter(w =>
+      w.wo_no.toLowerCase().includes(search) ||
+      w.order_no.toLowerCase().includes(search) ||
+      w.customer_name.toLowerCase().includes(search) ||
+      w.motor_name.toLowerCase().includes(search) ||
+      w.status.toLowerCase().includes(search)
+    );
+  }
+  if (countEl) countEl.textContent = `${filtered.length} work order${filtered.length !== 1 ? 's' : ''}`;
+
+  if (!filtered.length) {
+    wrap.innerHTML = workOrdersList.length
+      ? '<div class="empty-state"><div class="empty-icon">🛠</div>No Work Orders match your search</div>'
+      : '<div class="empty-state"><div class="empty-icon">🛠</div>No Work Orders issued yet. Open Orders and click "Issue WO".</div>';
+    return;
+  }
+
+  const rows = filtered.map(w => {
+    const badgeCls = w.status === 'Completed' ? 'badge-ok' : w.status === 'Cancelled' ? 'badge-low' : 'badge-warn';
+    return `<tr>
+      <td style="font-family:var(--font-mono)"><strong>${w.wo_no}</strong></td>
+      <td style="font-family:var(--font-mono)">${w.order_no}</td>
+      <td>${w.customer_name}</td>
+      <td>${w.motor_name}</td>
+      <td style="font-family:var(--font-display);font-size:18px;color:var(--accent)">${w.qty}</td>
+      <td><span class="badge ${badgeCls}">${w.status}</span></td>
+      <td style="font-size:11px;color:var(--muted)">${w.issued_by} · ${w.created_at}</td>
+      <td style="display:flex;gap:6px;justify-content:flex-end">
+        <button class="btn btn-ghost btn-sm" onclick="editWorkOrder(${w.id})">${canEdit ? 'Specs &amp; Handover' : 'View'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="printWorkOrderForm8267(${w.id})">🖨 Print</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  wrap.innerHTML = `<table>
+    <thead><tr><th>WO No</th><th>M.O. / Order No</th><th>Customer</th><th>Motor</th><th>Qty</th><th>Status</th><th>Issued</th><th></th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+function closeWOEditor() {
+  editingWoId = null;
+  document.getElementById('wo-editor-card').style.display = 'none';
+}
+
+function editWorkOrder(id) {
+  const wo = workOrdersList.find(w => w.id === id);
+  if (!wo) return;
+  editingWoId = id;
+  const s = wo.specs || {};
+  const h = wo.handover_log || {};
+  const canEdit = currentSession && ['admin', 'marketing', 'production'].includes(currentSession.role);
+
+  document.getElementById('wo-editor-title').textContent = `WORK ORDER — ${wo.wo_no} (M.O. ${wo.order_no})`;
+  const card = document.getElementById('wo-editor-card');
+  const body = document.getElementById('wo-editor-body');
+  card.style.display = 'block';
+
+  const specField = (key, label, ph='') => `
+    <div class="form-group">
+      <label>${label}</label>
+      <input id="wos-${key}" value="${(s[key] ?? '').toString().replace(/"/g, '&quot;')}" placeholder="${ph}"/>
+    </div>`;
+
+  body.innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px">
+      <div class="form-group"><label>Motor No.</label><input id="wo-motor-no" value="${wo.motor_no || ''}" placeholder="Serial / Motor No."/></div>
+      <div class="form-group"><label>Status</label>
+        <select id="wo-status">
+          ${['Issued','In Progress','Completed','Cancelled'].map(st => `<option value="${st}" ${wo.status===st?'selected':''}>${st}</option>`).join('')}
+        </select>
+      </div>
+      ${specField('product_indent_no', 'Product Indent No.')}
+      ${specField('wo_set_note', "W.O.'s to be processed as set")}
+    </div>
+
+    <div style="font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-bottom:8px;letter-spacing:1px">MOTOR SPECIFICATION DATA (MANUAL ENTRY — FORM 8267)</div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px">
+      ${specField('type', 'Type')}
+      ${specField('enclosure_ip', 'Enclosure I.P.')}
+      ${specField('phase', 'Phase')}
+      ${specField('freq_hz', 'Freq. (Hz)')}
+      ${specField('current_stator', 'Current Stator (A)')}
+      ${specField('voltage_stator', 'Voltage Stator (V)')}
+      ${specField('output_kw', 'Output in kW')}
+      ${specField('output_hp', 'Output in H.P.')}
+      ${specField('speed_rpm', 'Speed (r/min)')}
+      ${specField('cos_phi', 'Cos φ')}
+      ${specField('voltage_rotor', 'Voltage Rotor (V)')}
+      ${specField('current_rotor', 'Current Rotor (A)')}
+      ${specField('thermal_class', 'Thermal Class (Insul)')}
+      ${specField('amb_temp', 'Amb Temp (°C)')}
+      ${specField('duty_type', 'Duty Type')}
+      ${specField('efficiency', 'Efficiency')}
+      ${specField('terminal_box_view', 'Terminal Box (RHS/LHS/TOP)')}
+      ${specField('altitude_m', 'Altitude (Metre)')}
+      ${specField('ignition_vapour_group', 'Ignition Vapour Group')}
+      ${specField('starts_reversals', 'Starts / Reversals')}
+      ${specField('vibration_levels', 'Vibration (mm/s, Microns)')}
+      ${specField('specification', 'Specification')}
+      ${specField('starting', 'Starting')}
+      ${specField('mounting', 'Mounting')}
+      ${specField('table_of_dimensions', 'Table of Dimensions')}
+      ${specField('direction_of_rotation', 'Direction (CW/ACW)')}
+      ${specField('cable_gland_details', 'Cable / Gland Details')}
+      ${specField('shaft_extension', 'Shaft Extension')}
+      ${specField('shaft_run_out', 'Shaft Run Out (Microns)')}
+      ${specField('space_heater', 'Space Heater (No/W/V)')}
+      ${specField('resistance_thermometers', 'Resistance Thermometers')}
+      ${specField('brush_gear', 'Brush Gear (Fixed/Lifting)')}
+      ${specField('paint_type', 'Paint (Standard/Special)')}
+      ${specField('paint_colour', 'Colour')}
+      ${specField('brazing_alloy', 'Brazing Alloy')}
+      ${specField('packing_case', 'Packing Case')}
+      ${specField('routine_test_sets', 'Routine Test Certs (Sets)')}
+      ${specField('type_test_sets', 'Type Test Certs (Sets)')}
+      ${specField('customer_inspection', 'Customer Inspection (NO/YES)')}
+      ${specField('product_list_no', 'Product List No.')}
+      ${specField('winding_stator', 'Winding Data Stator')}
+      ${specField('winding_rotor', 'Winding Data Rotor')}
+      ${specField('conn_diag_stator', 'Conn Diag Stator')}
+      ${specField('remarks', 'Remarks')}
+    </div>
+
+    ${canEdit ? `<div style="margin-bottom:24px">
+      <button class="btn btn-primary" onclick="saveWorkOrderSpecs(${wo.id})">💾 SAVE WORK ORDER SPECS</button>
+    </div>` : ''}
+
+    <div style="font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-bottom:8px;letter-spacing:1px">DEPARTMENT HANDOVER LOG (MKT → D&amp;D → PSC → W/S → P&amp;P → A/S → QST)</div>
+    <table style="margin-bottom:14px">
+      <thead><tr><th>Department</th><th>Received Date (RECD.)</th><th>Despatched Date (DESP.)</th><th>Signature / Initials (SIGN.)</th></tr></thead>
+      <tbody>
+        ${WO_DEPTS.map(d => {
+          const entry = h[d] || { recd: '', desp: '', sign: '' };
+          return `<tr>
+            <td><strong>${d}</strong></td>
+            <td><input id="woh-recd-${d}" type="date" value="${entry.recd || ''}" style="width:100%"/></td>
+            <td><input id="woh-desp-${d}" type="date" value="${entry.desp || ''}" style="width:100%"/></td>
+            <td><input id="woh-sign-${d}" value="${entry.sign || ''}" placeholder="Name / Initials" style="width:100%"/></td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>
+
+    ${canEdit ? `<div style="display:flex;gap:10px">
+      <button class="btn btn-primary" onclick="saveWorkOrderHandover(${wo.id})">💾 SAVE HANDOVER LOG</button>
+      <button class="btn btn-ghost" onclick="printWorkOrderForm8267(${wo.id})">🖨 PRINT FORM 8267</button>
+    </div>` : ''}
+  `;
+  card.scrollIntoView({ behavior: 'smooth' });
+}
+
+async function saveWorkOrderSpecs(id) {
+  const keys = [
+    'product_indent_no','wo_set_note','type','enclosure_ip','phase','freq_hz',
+    'current_stator','voltage_stator','output_kw','output_hp','speed_rpm','cos_phi',
+    'voltage_rotor','current_rotor','thermal_class','amb_temp','duty_type','efficiency',
+    'terminal_box_view','altitude_m','ignition_vapour_group','starts_reversals',
+    'vibration_levels','specification','starting','mounting','table_of_dimensions',
+    'direction_of_rotation','cable_gland_details','shaft_extension','shaft_run_out',
+    'space_heater','resistance_thermometers','brush_gear','paint_type','paint_colour',
+    'brazing_alloy','packing_case','routine_test_sets','type_test_sets',
+    'customer_inspection','product_list_no','winding_stator','winding_rotor',
+    'conn_diag_stator','remarks'
+  ];
+  const specs = {};
+  keys.forEach(k => {
+    const el = document.getElementById(`wos-${k}`);
+    if (el) specs[k] = el.value.trim();
+  });
+
+  try {
+    const res = await fetch(`/api/work-orders/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({
+        motor_no: document.getElementById('wo-motor-no').value.trim(),
+        status: document.getElementById('wo-status').value,
+        specs
+      })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Save failed', 'error'); return; }
+    toast(`✓ Work Order ${data.workOrder.wo_no} specs saved`, 'success');
+    await initWorkOrdersSection();
+    editWorkOrder(id);
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function saveWorkOrderHandover(id) {
+  const handover_log = {};
+  WO_DEPTS.forEach(d => {
+    handover_log[d] = {
+      recd: document.getElementById(`woh-recd-${d}`)?.value || '',
+      desp: document.getElementById(`woh-desp-${d}`)?.value || '',
+      sign: document.getElementById(`woh-sign-${d}`)?.value.trim() || ''
+    };
+  });
+  try {
+    const res = await fetch(`/api/work-orders/${id}/handover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ handover_log, status: document.getElementById('wo-status').value })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Save failed', 'error'); return; }
+    toast(`✓ Handover log saved for ${data.workOrder.wo_no}`, 'success');
+    await initWorkOrdersSection();
+    editWorkOrder(id);
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+function printWorkOrderForm8267(id) {
+  const wo = workOrdersList.find(w => w.id === id);
+  if (!wo) return;
+  const s = wo.specs || {};
+  const h = wo.handover_log || {};
+
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/>
+  <title>Works Order ${wo.wo_no} — NGEF 00 1000 8267</title>
+  <style>
+    body{font-family:Arial,sans-serif;color:#111;margin:16px;font-size:10px}
+    table{width:100%;border-collapse:collapse;margin-bottom:6px}
+    td,th{border:1px solid #1b5e20;padding:4px 6px;vertical-align:top}
+    .lbl{font-size:8px;color:#1b5e20;font-weight:bold;display:block;text-transform:uppercase}
+    .hdr{display:flex;justify-content:space-between;align-items:center;border:1px solid #1b5e20;padding:6px 10px;margin-bottom:6px}
+    @media print{.no-print{display:none}}
+  </style></head><body>
+  <div class="hdr">
+    <div><strong style="font-size:13px;color:#1b5e20">ಎನ್‌ಜಿಇಎಫ್ (ಹುಬ್ಬಳ್ಳಿ) ಲಿ. NGEF (HUBLI) LTD.</strong></div>
+    <div style="text-align:center"><strong style="font-size:13px;color:#1b5e20">ಪ್ರೇರಣಾ ಮೋಟಾರ್‌ಗಳ ಕಾರ್ಯಾದೇಶ<br>WORKS ORDER FOR INDUCTION MOTORS</strong></div>
+    <div style="text-align:right">PRINTED ON: ${new Date().toLocaleDateString('en-IN')}</div>
+  </div>
+  <table>
+    <tr>
+      <td style="width:45%"><span class="lbl">M.O. No.</span><strong>${wo.order_no}</strong></td>
+      <td><span class="lbl">WORK ORDER No. &amp; DATE</span><strong>${wo.wo_no}</strong> · ${wo.created_at}</td>
+    </tr>
+    <tr>
+      <td><span class="lbl">CUSTOMER</span>${wo.customer_name}<br><span style="font-size:9px">CODE (BP/CN): ${s.customer_code||''}</span></td>
+      <td><span class="lbl">OUR QUOTATION / CUSTOMER ORDER No.</span>Quot: ${s.quotation_no||''} (${s.quotation_date||''})<br>Cust PO: ${s.customer_order_no||''} (${s.customer_order_date||''})</td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td><span class="lbl">MOTOR No.</span>${wo.motor_no||''}</td>
+      <td><span class="lbl">QTY.</span><strong>${wo.qty}</strong></td>
+      <td><span class="lbl">UNIT PRICE (Rs.)</span>${s.unit_price||''}</td>
+      <td><span class="lbl">DELIVERY REQUESTED</span>${s.delivery_requested||''}</td>
+      <td><span class="lbl">DELIVERY CONFIRMED</span>${s.delivery_confirmed||''}</td>
+      <td><span class="lbl">PRODUCT INDENT No.</span>${s.product_indent_no||''}</td>
+    </tr>
+  </table>
+  <table>
+    <tr><td><span class="lbl">TYPE</span>${s.type||wo.motor_name}</td><td><span class="lbl">ENCLOSURE I.P.</span>${s.enclosure_ip||''}</td><td><span class="lbl">PHASE</span>${s.phase||''}</td><td><span class="lbl">FREQ. Hz</span>${s.freq_hz||''}</td><td><span class="lbl">CURRENT (STATOR) A</span>${s.current_stator||''}</td><td><span class="lbl">VOLTAGE (STATOR) V</span>${s.voltage_stator||''}</td></tr>
+    <tr><td><span class="lbl">OUTPUT IN KW</span>${s.output_kw||''}</td><td><span class="lbl">OUTPUT IN H.P.</span>${s.output_hp||''}</td><td><span class="lbl">SPEED r/min</span>${s.speed_rpm||''}</td><td><span class="lbl">COS φ</span>${s.cos_phi||''}</td><td><span class="lbl">VOLTAGE (ROTOR) V</span>${s.voltage_rotor||''}</td><td><span class="lbl">CURRENT (ROTOR) A</span>${s.current_rotor||''}</td></tr>
+    <tr><td><span class="lbl">THERMAL CLASS</span>${s.thermal_class||''}</td><td><span class="lbl">AMB TEMP °C</span>${s.amb_temp||''}</td><td><span class="lbl">DUTY TYPE</span>${s.duty_type||''}</td><td><span class="lbl">EFFICIENCY</span>${s.efficiency||''}</td><td colspan="2"><span class="lbl">TERMINAL BOX VIEWED FROM DE</span>${s.terminal_box_view||''}</td></tr>
+    <tr><td><span class="lbl">ALTITUDE (METRE)</span>${s.altitude_m||''}</td><td><span class="lbl">IGNITION VAPOUR GROUP</span>${s.ignition_vapour_group||''}</td><td colspan="2"><span class="lbl">STARTS / REVERSALS</span>${s.starts_reversals||''}</td><td colspan="2"><span class="lbl">VIBRATION LEVELS</span>${s.vibration_levels||''}</td></tr>
+    <tr><td><span class="lbl">SPECIFICATION</span>${s.specification||''}</td><td><span class="lbl">STARTING</span>${s.starting||''}</td><td><span class="lbl">MOUNTING</span>${s.mounting||''}</td><td><span class="lbl">TABLE OF DIMENSIONS</span>${s.table_of_dimensions||''}</td><td colspan="2"><span class="lbl">DIRECTION OF ROTATION WRT DE</span>${s.direction_of_rotation||''}</td></tr>
+    <tr><td colspan="2"><span class="lbl">CABLE / CABLE GLAND DETAILS</span>${s.cable_gland_details||''}</td><td colspan="2"><span class="lbl">SHAFT EXTENSION</span>${s.shaft_extension||''}</td><td colspan="2"><span class="lbl">SHAFT RUN OUT (MICRONS)</span>${s.shaft_run_out||''}</td></tr>
+    <tr><td colspan="2"><span class="lbl">SPACE HEATER</span>${s.space_heater||''}</td><td colspan="2"><span class="lbl">RESISTANCE THERMOMETERS</span>${s.resistance_thermometers||''}</td><td><span class="lbl">BRUSH GEAR</span>${s.brush_gear||''}</td><td><span class="lbl">PAINT &amp; COLOUR</span>${s.paint_type||''} ${s.paint_colour||''}</td></tr>
+    <tr><td colspan="2"><span class="lbl">BRAZING ALLOY</span>${s.brazing_alloy||''}</td><td colspan="2"><span class="lbl">PACKING CASE</span>${s.packing_case||''}</td><td colspan="2"><span class="lbl">W.O.'S TO BE PROCESSED AS SET</span>${s.wo_set_note||''}</td></tr>
+  </table>
+  <table>
+    <tr>
+      <td style="width:50%"><span class="lbl">TEST CERTIFICATES &amp; DESIGNED DATA</span>Routine Sets: ${s.routine_test_sets||''} · Type Sets: ${s.type_test_sets||''} · Cust Inspection: ${s.customer_inspection||'NO'}<br>Product List No: ${s.product_list_no||''}</td>
+      <td><span class="lbl">WINDING DATA &amp; REMARKS</span>Stator: ${s.winding_stator||''} · Rotor: ${s.winding_rotor||''} · Conn Diag: ${s.conn_diag_stator||''}<br>Remarks: ${s.remarks||''}</td>
+    </tr>
+  </table>
+  <table>
+    <thead><tr><th>DEPT.</th>${WO_DEPTS.map(d => `<th>${d}</th>`).join('')}</tr></thead>
+    <tbody>
+      <tr><td><strong>RECD.</strong></td>${WO_DEPTS.map(d => `<td>${h[d]?.recd||''}</td>`).join('')}</tr>
+      <tr><td><strong>DESP.</strong></td>${WO_DEPTS.map(d => `<td>${h[d]?.desp||''}</td>`).join('')}</tr>
+      <tr><td><strong>SIGN.</strong></td>${WO_DEPTS.map(d => `<td>${h[d]?.sign||''}</td>`).join('')}</tr>
+    </tbody>
+  </table>
+  <div style="display:flex;justify-content:space-between;font-size:9px;color:#1b5e20;margin-top:6px">
+    <span>NGEF 00 1000 8267</span>
+    <span>Original signed by: PSC, Handed over to MKT ON ____________</span>
+  </div>
+  <script>window.onload=()=>window.print();<\/script>
+  </body></html>`;
+
   const w = window.open('', '_blank');
   w.document.write(html);
   w.document.close();
