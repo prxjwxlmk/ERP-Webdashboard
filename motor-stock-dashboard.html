@@ -299,7 +299,7 @@ select option { background:var(--surface2); }
   <div class="login-box">
     <div class="login-header">
       <div class="login-logo">NGEF (HUBLI) Ltd.</div>
-      <div class="login-tagline">Motor Manufacturing Inventory · v5.5</div>
+      <div class="login-tagline">Motor Manufacturing Inventory · v6.0</div>
     </div>
     <div class="login-body">
       <div class="login-error" id="login-error"></div>
@@ -348,7 +348,7 @@ select option { background:var(--surface2); }
 <nav class="sidebar">
   <div class="logo">
     <div class="logo-title">NGEF (HUBLI) Ltd.</div>
-    <div class="logo-sub">Mfg. Inventory v5.5</div>
+    <div class="logo-sub">Mfg. Inventory v6.0</div>
   </div>
   <div class="nav">
     <div class="nav-item active" id="nav-dashboard"  onclick="showSection('dashboard')">
@@ -455,6 +455,15 @@ select option { background:var(--surface2); }
           <div class="stat-label">Production Runs</div>
           <div class="stat-value" id="sv-runs">0</div>
           <div class="stat-note">total logged</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🚚 ORDER PIPELINE &amp; DELAY ALERTS</div>
+          <span id="pipe-delay-badge" style="font-size:11px;font-family:var(--font-mono)"></span>
+        </div>
+        <div id="dash-pipeline-wrap">
+          <div class="empty-state"><div class="empty-icon">🚚</div>Loading pipeline...</div>
         </div>
       </div>
       <div class="card">
@@ -981,10 +990,36 @@ select option { background:var(--surface2); }
 
     <!-- ── PROPOSALS (Phase 3 — Form 8077) ── -->
     <div class="section" id="sec-proposals">
+      <div class="card" id="general-proposal-card" style="display:none;">
+        <div class="card-header">
+          <div class="card-title">+ NEW GENERAL / NON-MOTOR PURCHASE PROPOSAL</div>
+          <button class="btn btn-ghost btn-sm" onclick="toggleGeneralProposalForm(false)">✕ Close</button>
+        </div>
+        <div style="padding:20px;">
+          <div class="form-grid" style="grid-template-columns:1fr 2fr;padding:0 0 14px 0;">
+            <div class="form-group">
+              <label>Department</label>
+              <input id="gp-dept" value="General / Stores" placeholder="e.g. Maintenance, Tooling, Stores"/>
+            </div>
+            <div class="form-group">
+              <label>Remarks / Purpose</label>
+              <input id="gp-remarks" placeholder="e.g. Monthly consumables / machine spares"/>
+            </div>
+          </div>
+          <div id="gp-items-wrap" style="margin-bottom:12px;"></div>
+          <div style="display:flex;gap:10px;">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="addGeneralProposalRow()">+ Add Item</button>
+            <button class="btn btn-primary btn-sm" type="button" onclick="submitGeneralProposal()">✓ Create General Proposal</button>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header">
           <div class="card-title">📄 PURCHASE PROPOSALS (FORM 8077)</div>
-          <span id="prop-count" style="font-size:12px;color:var(--muted);font-family:var(--font-mono)"></span>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="btn btn-primary btn-sm" id="btn-new-gen-prop" style="display:none;" onclick="toggleGeneralProposalForm(true)">+ General Proposal</button>
+            <span id="prop-count" style="font-size:12px;color:var(--muted);font-family:var(--font-mono)"></span>
+          </div>
         </div>
         <div class="card-search-row">
           <input id="prop-search" placeholder="Search by proposal no, order no, status..." oninput="renderProposalsList()"/>
@@ -1173,6 +1208,19 @@ select option { background:var(--surface2); }
           </div>
         </div>
       </div>
+
+      <div class="card" style="border-color:rgba(255,82,82,0.35)">
+        <div class="card-header"><div class="card-title" style="color:var(--red)">🧹 SPECIMEN / TEST DATA RESET (ADMIN ONLY)</div></div>
+        <div style="padding:20px">
+          <p style="font-size:12px;color:var(--muted);margin-bottom:16px;font-family:var(--font-mono)">
+            Clear outdated specimen/test data before live deployment. Transaction reset wipes Orders, Proposals, POs, Work Orders, Stock-In, and Activity Logs while keeping your Materials, Motors, Vendors, and Logins.
+          </p>
+          <div style="display:flex;gap:12px;flex-wrap:wrap">
+            <button class="btn btn-danger" onclick="resetSpecimenData(false)">🧹 Reset Transactions Only</button>
+            <button class="btn btn-danger" onclick="resetSpecimenData(true)">⚠ Full Reset (Transactions + Materials/Motors/Vendors)</button>
+          </div>
+        </div>
+      </div>
     </div><!-- /sec-settings -->
 
   </div><!-- /content -->
@@ -1188,13 +1236,13 @@ let currentSession = null; // { token, role, label }
 
 // Role permissions
 const ROLE_CONFIG = {
-  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','pos','workorders','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
-  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','pos','workorders','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  procurement: { nav:['dashboard','inventory','orders','proposals','pos','workorders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  md:          { nav:['dashboard','inventory','orders','proposals','pos','workorders','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  store:       { nav:['dashboard','inventory','stockin','orders','proposals','pos','workorders','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
-  production:  { nav:['dashboard','inventory','orders','workorders','production','process','log','reports'], canEdit:false, canProduce:true,  canAddMotor:false, canClearLog:false, canStockIn:false },
-  viewer:      { nav:['dashboard','inventory','orders','proposals','pos','workorders','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','pos','workorders','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:false, canAddMotor:true,  canClearLog:true,  canStockIn:true },
+  marketing:   { nav:['dashboard','inventory','motors','orders','workorders','reports'],       canEdit:false, canProduce:false, canAddMotor:true,  canClearLog:false, canStockIn:false },
+  procurement: { nav:['dashboard','inventory','orders','proposals','pos','vendors','reports'], canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  md:          { nav:['dashboard','proposals','pos','workorders','log','reports'],             canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  store:       { nav:['dashboard','inventory','stockin','pos','reports'],                      canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
+  production:  { nav:['dashboard','inventory','workorders','process','reports'],               canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  viewer:      { nav:['dashboard','inventory','reports'],                                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
 };
 
 async function doLogin() {
@@ -2346,6 +2394,47 @@ function renderDashboard() {
       }).join('')}</tbody>
     </table>`;
   }
+
+  loadPipeline();
+}
+
+async function loadPipeline() {
+  const wrap = document.getElementById('dash-pipeline-wrap');
+  const badge = document.getElementById('pipe-delay-badge');
+  if (!wrap || !currentSession || currentSession.token === 'offline') return;
+  try {
+    const res = await fetch('/api/pipeline', { headers: { 'x-session-token': currentSession.token } });
+    if (!res.ok) return;
+    const rows = await res.json();
+    const delayedCount = rows.filter(r => r.isDelayed).length;
+    if (badge) {
+      badge.innerHTML = delayedCount
+        ? `<span class="badge badge-low">⚠ ${delayedCount} DELAYED</span>`
+        : `<span class="badge badge-ok">✓ ON TRACK</span>`;
+    }
+    if (!rows.length) {
+      wrap.innerHTML = '<div class="empty-state"><div class="empty-icon">🚚</div>No active orders in pipeline</div>';
+      return;
+    }
+    wrap.innerHTML = `<table>
+      <thead><tr><th>Order</th><th>Customer</th><th>Motor &amp; Qty</th><th>Proposal</th><th>PO</th><th>Work Orders</th><th>Delivery</th></tr></thead>
+      <tbody>${rows.slice(0, 15).map(r => {
+        const propTxt = r.proposal ? `${r.proposal.proposal_no} (${r.proposal.status})` : (r.status === 'Ready' ? 'Not Needed' : 'Pending');
+        const poTxt = r.pos.length ? r.pos.map(p => `${p.po_no} (${p.status})`).join(', ') : '—';
+        const woTxt = r.workOrders.length ? r.workOrders.map(w => `${w.wo_no} (${w.qty}·${w.status})`).join(', ') : '—';
+        const deliv = r.targetDate || '—';
+        return `<tr>
+          <td style="font-family:var(--font-mono)"><strong>${r.order_no}</strong><br><span style="font-size:10px;color:var(--muted)">${r.status}</span></td>
+          <td>${r.customer_name}</td>
+          <td>${r.motor_name} × <strong>${r.qty}</strong></td>
+          <td style="font-size:11px;font-family:var(--font-mono)">${propTxt}</td>
+          <td style="font-size:11px;font-family:var(--font-mono)">${poTxt}</td>
+          <td style="font-size:11px;font-family:var(--font-mono)">${woTxt}</td>
+          <td style="font-family:var(--font-mono);font-size:11px">${deliv} ${r.isDelayed ? '<span class="badge badge-low">DELAYED</span>' : ''}</td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  } catch (e) {}
 }
 
 // ════════════════════════════════════════════════════
@@ -2631,7 +2720,7 @@ function exportPDF(type) {
     <tbody>${dataRows}</tbody>
   </table>
   <div class="footer">
-    <span>NGEF (HUBLI) Ltd. · MotorStock v5.5 · Confidential</span>
+    <span>NGEF (HUBLI) Ltd. · MotorStock v6.0 · Confidential</span>
     <span>Exported: ${now}</span>
   </div>
   <script>window.onload=()=>{window.print();}<\/script>
@@ -3413,7 +3502,87 @@ let proposalsList = [];
 let editingProposalId = null;
 
 async function initProposalsSection() {
-  await Promise.all([loadProposals(), loadVendors()]);
+  const canCreate = currentSession && ['admin', 'procurement'].includes(currentSession.role);
+  const btn = document.getElementById('btn-new-gen-prop');
+  if (btn) btn.style.display = canCreate ? 'inline-block' : 'none';
+  await loadProposals();
+  if (canCreate) loadVendors();
+}
+
+let generalPropRows = [];
+function toggleGeneralProposalForm(show) {
+  const card = document.getElementById('general-proposal-card');
+  if (!card) return;
+  card.style.display = show ? 'block' : 'none';
+  if (show && !generalPropRows.length) {
+    generalPropRows = [{ material_id: 0, description: '', unit: 'pcs', qty_proposed: 1, target_date: '' }];
+    renderGeneralProposalRows();
+  }
+}
+
+function addGeneralProposalRow() {
+  generalPropRows.push({ material_id: 0, description: '', unit: 'pcs', qty_proposed: 1, target_date: '' });
+  renderGeneralProposalRows();
+}
+
+function removeGeneralProposalRow(idx) {
+  generalPropRows.splice(idx, 1);
+  renderGeneralProposalRows();
+}
+
+function onGeneralMatPick(idx, val) {
+  const mid = parseInt(val, 10) || 0;
+  generalPropRows[idx].material_id = mid;
+  const mat = state.materials.find(m => m.id === mid);
+  if (mat) {
+    generalPropRows[idx].description = mat.name;
+    generalPropRows[idx].unit = mat.unit;
+  }
+  renderGeneralProposalRows();
+}
+
+function renderGeneralProposalRows() {
+  const wrap = document.getElementById('gp-items-wrap');
+  if (!wrap) return;
+  const matOpts = ['<option value="0">— Custom / Non-Stock Item —</option>']
+    .concat(state.materials.map(m => `<option value="${m.id}">${m.name} (${m.unit})</option>`)).join('');
+
+  wrap.innerHTML = `<table>
+    <thead><tr><th>Pick Existing (Optional)</th><th>Item Description *</th><th>Unit</th><th>Qty Proposed *</th><th>Target Date</th><th></th></tr></thead>
+    <tbody>
+      ${generalPropRows.map((r, i) => `<tr>
+        <td><select onchange="onGeneralMatPick(${i}, this.value)" style="width:100%">${matOpts}</select></td>
+        <td><input value="${(r.description||'').replace(/"/g,'&quot;')}" onchange="generalPropRows[${i}].description=this.value" placeholder="e.g. Cutting Oil / Bearings" style="width:100%"/></td>
+        <td style="width:90px"><input value="${r.unit||'pcs'}" onchange="generalPropRows[${i}].unit=this.value" style="width:100%"/></td>
+        <td style="width:110px"><input type="number" min="0.01" step="0.01" value="${r.qty_proposed}" onchange="generalPropRows[${i}].qty_proposed=parseFloat(this.value)||0" style="width:100%"/></td>
+        <td style="width:130px"><input type="date" value="${r.target_date||''}" onchange="generalPropRows[${i}].target_date=this.value" style="width:100%"/></td>
+        <td><button class="btn btn-danger btn-sm" type="button" onclick="removeGeneralProposalRow(${i})">✕</button></td>
+      </tr>`).join('')}
+    </tbody>
+  </table>`;
+}
+
+async function submitGeneralProposal() {
+  const items = generalPropRows.filter(r => r.description.trim() && r.qty_proposed > 0);
+  if (!items.length) { toast('Add at least one valid item', 'error'); return; }
+  try {
+    const res = await fetch('/api/proposals/general', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({
+        department: document.getElementById('gp-dept').value.trim() || 'General / Stores',
+        remarks: document.getElementById('gp-remarks').value.trim(),
+        items
+      })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Failed', 'error'); return; }
+    toast(`✓ General Proposal ${data.proposal.proposal_no} created`, 'success');
+    generalPropRows = [];
+    toggleGeneralProposalForm(false);
+    await loadProposals();
+    editProposal(data.proposal.id);
+  } catch (e) { toast('Server error', 'error'); }
 }
 
 async function loadProposals() {
@@ -3450,7 +3619,7 @@ function renderProposalsList() {
   const wrap = document.getElementById('proposals-list-wrap');
   const countEl = document.getElementById('prop-count');
   const search = (document.getElementById('prop-search')?.value || '').trim().toLowerCase();
-  const canEdit = currentSession && ['admin', 'procurement', 'marketing'].includes(currentSession.role);
+  const canEdit = currentSession && ['admin', 'procurement'].includes(currentSession.role);
   const canApprove = currentSession && ['admin', 'md'].includes(currentSession.role);
   const canRaisePO = currentSession && ['admin', 'procurement'].includes(currentSession.role);
   const canDelete = currentSession && currentSession.role === 'admin';
@@ -3480,11 +3649,10 @@ function renderProposalsList() {
       <td><span class="badge ${badgeCls}">${p.status}</span></td>
       <td style="font-size:11px;color:var(--muted)">${p.created_by} · ${p.created_at}</td>
       <td style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">
-        <button class="btn btn-ghost btn-sm" onclick="editProposal(${p.id})">${canEdit && ['Draft','Rejected'].includes(p.status) ? 'Edit / Quotes' : 'View'}</button>
-        ${canEdit && ['Draft','Rejected'].includes(p.status) ? `<button class="btn btn-primary btn-sm" onclick="submitProposalForApproval(${p.id})">Submit</button>` : ''}
-        ${canApprove && ['Draft','Pending Approval'].includes(p.status) ? `<button class="btn btn-primary btn-sm" onclick="approveProposalPrompt(${p.id})">✓ Approve</button>` : ''}
-        ${canApprove && ['Draft','Pending Approval'].includes(p.status) ? `<button class="btn btn-danger btn-sm" onclick="rejectProposalPrompt(${p.id})">✕ Reject</button>` : ''}
-        ${canRaisePO && p.status === 'Approved' ? `<button class="btn btn-primary btn-sm" onclick="raisePOFromProposal(${p.id})">Raise PO</button>` : ''}
+        <button class="btn btn-ghost btn-sm" onclick="editProposal(${p.id})">${canEdit && !['Rejected','PO Raised'].includes(p.status) ? 'Edit / Quotes' : 'View'}</button>
+        ${canApprove && p.status !== 'Rejected' && !p.approved_by ? `<button class="btn btn-primary btn-sm" onclick="approveProposalPrompt(${p.id})">✓ MD Sign</button>` : ''}
+        ${canApprove && p.status !== 'PO Raised' && p.status !== 'Rejected' ? `<button class="btn btn-danger btn-sm" onclick="rejectProposalPrompt(${p.id})">✕ Reject</button>` : ''}
+        ${canRaisePO && !['Rejected','PO Raised'].includes(p.status) ? `<button class="btn btn-primary btn-sm" onclick="raisePOFromProposal(${p.id})">Raise PO</button>` : ''}
         <button class="btn btn-ghost btn-sm" onclick="printProposalForm8077(${p.id})">🖨 Print</button>
         ${canDelete && p.status === 'Draft' ? `<button class="btn btn-danger btn-sm" onclick="deleteProposal(${p.id})">✕</button>` : ''}
       </td>
@@ -3807,6 +3975,7 @@ function printProposalForm8077(id) {
   <div style="display:flex;justify-content:space-between;margin-top:36px">
     <span>ನಿರ್ವಾಹಕರು MANAGER</span>
     <span>ಉಪ ಸಹಾಯಕ ನಿರ್ವಾಹಕರು Dy./Asst. Manager</span>
+    <span>MD Sign-off: ${prop.approved_by ? `${prop.approved_by} (${prop.approved_at})` : '________________'}</span>
   </div>
   <script>window.onload=()=>window.print();<\/script>
   </body></html>`;
@@ -4107,6 +4276,7 @@ function renderWorkOrdersList() {
   const countEl = document.getElementById('wo-count');
   const search = (document.getElementById('wo-search')?.value || '').trim().toLowerCase();
   const canEdit = currentSession && ['admin', 'marketing', 'production'].includes(currentSession.role);
+  const canMDSign = currentSession && ['admin', 'md'].includes(currentSession.role);
 
   let filtered = workOrdersList;
   if (search) {
@@ -4139,6 +4309,7 @@ function renderWorkOrdersList() {
       <td style="font-size:11px;color:var(--muted)">${w.issued_by} · ${w.created_at}</td>
       <td style="display:flex;gap:6px;justify-content:flex-end">
         <button class="btn btn-ghost btn-sm" onclick="editWorkOrder(${w.id})">${canEdit ? 'Specs &amp; Handover' : 'View'}</button>
+        ${canMDSign && !w.md_signed_by ? `<button class="btn btn-primary btn-sm" onclick="mdSignWorkOrder(${w.id})">✓ MD Sign</button>` : ''}
         <button class="btn btn-ghost btn-sm" onclick="printWorkOrderForm8267(${w.id})">🖨 Print</button>
       </td>
     </tr>`;
@@ -4162,6 +4333,7 @@ function editWorkOrder(id) {
   const s = wo.specs || {};
   const h = wo.handover_log || {};
   const canEdit = currentSession && ['admin', 'marketing', 'production'].includes(currentSession.role);
+  const canMDSign = currentSession && ['admin', 'md'].includes(currentSession.role);
 
   document.getElementById('wo-editor-title').textContent = `WORK ORDER — ${wo.wo_no} (M.O. ${wo.order_no})`;
   const card = document.getElementById('wo-editor-card');
@@ -4389,6 +4561,7 @@ function printWorkOrderForm8267(id) {
   </table>
   <div style="display:flex;justify-content:space-between;font-size:9px;color:#1b5e20;margin-top:6px">
     <span>NGEF 00 1000 8267</span>
+    <span>MD Sign-off: ${wo.md_signed_by ? `${wo.md_signed_by} (${wo.md_signed_at})` : '________________'}</span>
     <span>Original signed by: PSC, Handed over to MKT ON ____________</span>
   </div>
   <script>window.onload=()=>window.print();<\/script>
@@ -4397,6 +4570,40 @@ function printWorkOrderForm8267(id) {
   const w = window.open('', '_blank');
   w.document.write(html);
   w.document.close();
+}
+
+async function mdSignWorkOrder(id) {
+  const remarks = prompt('MD documentation sign-off remarks (optional):', '') ?? '';
+  try {
+    const res = await fetch(`/api/work-orders/${id}/md-sign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ md_remarks: remarks })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Sign-off failed', 'error'); return; }
+    toast(`✓ Work Order ${data.workOrder.wo_no} signed by MD`, 'success');
+    initWorkOrdersSection();
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function resetSpecimenData(clearMasterData) {
+  const msg = clearMasterData
+    ? 'WARNING: This will delete ALL test orders, proposals, POs, work orders, logs AND all materials, motors, and vendors. Continue?'
+    : 'Reset all test transactions (orders, proposals, POs, work orders, stock-in, logs) and reset numbering counters to 0?';
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch('/api/admin/reset-specimen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ clearMasterData })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Reset failed', 'error'); return; }
+    toast('✓ Specimen data reset complete', 'success');
+    await loadData();
+    loadNumberingSettings();
+  } catch (e) { toast('Server error', 'error'); }
 }
 </script>
 </body>

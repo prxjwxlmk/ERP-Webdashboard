@@ -211,8 +211,9 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS purchase_proposals (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     proposal_no      TEXT    NOT NULL UNIQUE,
-    order_id         INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-    order_no         TEXT    NOT NULL,
+    proposal_type    TEXT    NOT NULL DEFAULT 'order_shortfall',
+    order_id         INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+    order_no         TEXT    NOT NULL DEFAULT '',
     department       TEXT    NOT NULL DEFAULT 'Motor Manufacturing',
     source_type      TEXT    NOT NULL DEFAULT 'Indigenous',
     type_recommended TEXT    NOT NULL DEFAULT 'Standardised',
@@ -320,6 +321,9 @@ db.exec(`
     specs           TEXT    NOT NULL DEFAULT '{}',
     handover_log    TEXT    NOT NULL DEFAULT '{}',
     status          TEXT    NOT NULL DEFAULT 'Issued',
+    md_signed_by    TEXT    NOT NULL DEFAULT '',
+    md_signed_at    TEXT    NOT NULL DEFAULT '',
+    md_remarks      TEXT    NOT NULL DEFAULT '',
     issued_by       TEXT    NOT NULL DEFAULT '—',
     created_at      TEXT    NOT NULL,
     updated_at      TEXT    NOT NULL
@@ -347,6 +351,69 @@ try { db.exec("ALTER TABLE productions ADD COLUMN received_date TEXT DEFAULT '�
 try { db.exec("ALTER TABLE productions ADD COLUMN delivery_date TEXT DEFAULT '—'"); } catch(e) {}
 try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN approval_remarks TEXT NOT NULL DEFAULT ''"); } catch(e) {}
 try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN selected_quote_slot INTEGER NOT NULL DEFAULT 0"); } catch(e) {}
+try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN proposal_type TEXT NOT NULL DEFAULT 'order_shortfall'"); } catch(e) {}
+try { db.exec("ALTER TABLE work_orders ADD COLUMN md_signed_by TEXT NOT NULL DEFAULT ''"); } catch(e) {}
+try { db.exec("ALTER TABLE work_orders ADD COLUMN md_signed_at TEXT NOT NULL DEFAULT ''"); } catch(e) {}
+try { db.exec("ALTER TABLE work_orders ADD COLUMN md_remarks TEXT NOT NULL DEFAULT ''"); } catch(e) {}
+
+// Allow NULL order_id on purchase_proposals for standalone/general proposals
+try {
+  const ppCols = db.prepare("PRAGMA table_info(purchase_proposals)").all();
+  const oidCol = ppCols.find(c => c.name === 'order_id');
+  if (oidCol && oidCol.notnull === 1) {
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE purchase_proposals_new (
+          id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+          proposal_no         TEXT    NOT NULL UNIQUE,
+          proposal_type       TEXT    NOT NULL DEFAULT 'order_shortfall',
+          order_id            INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+          order_no            TEXT    NOT NULL DEFAULT '',
+          department          TEXT    NOT NULL DEFAULT 'Motor Manufacturing',
+          source_type         TEXT    NOT NULL DEFAULT 'Indigenous',
+          type_recommended    TEXT    NOT NULL DEFAULT 'Standardised',
+          ref_type            TEXT    NOT NULL DEFAULT 'WO',
+          ref_no              TEXT    NOT NULL DEFAULT '',
+          ref_date            TEXT    NOT NULL DEFAULT '',
+          enquiry_mode        TEXT    NOT NULL DEFAULT 'Written',
+          enquiry_summary     TEXT    NOT NULL DEFAULT '{}',
+          import_details      TEXT    NOT NULL DEFAULT '{}',
+          remarks             TEXT    NOT NULL DEFAULT '',
+          status              TEXT    NOT NULL DEFAULT 'Draft',
+          approved_by         TEXT    NOT NULL DEFAULT '',
+          approved_at         TEXT    NOT NULL DEFAULT '',
+          audit_status        TEXT    NOT NULL DEFAULT 'not_required',
+          audit_notes         TEXT    NOT NULL DEFAULT '',
+          dept_reply          TEXT    NOT NULL DEFAULT '',
+          approval_remarks    TEXT    NOT NULL DEFAULT '',
+          selected_quote_slot INTEGER NOT NULL DEFAULT 0,
+          created_by          TEXT    NOT NULL DEFAULT '—',
+          created_at          TEXT    NOT NULL,
+          updated_at          TEXT    NOT NULL
+        );
+        INSERT INTO purchase_proposals_new (
+          id, proposal_no, proposal_type, order_id, order_no, department, source_type, type_recommended,
+          ref_type, ref_no, ref_date, enquiry_mode, enquiry_summary, import_details, remarks, status,
+          approved_by, approved_at, audit_status, audit_notes, dept_reply, approval_remarks,
+          selected_quote_slot, created_by, created_at, updated_at
+        )
+        SELECT
+          id, proposal_no, COALESCE(proposal_type, 'order_shortfall'), order_id, order_no, department,
+          source_type, type_recommended, ref_type, ref_no, ref_date, enquiry_mode, enquiry_summary,
+          import_details, remarks, status, approved_by, approved_at, audit_status, audit_notes, dept_reply,
+          COALESCE(approval_remarks, ''), COALESCE(selected_quote_slot, 0), created_by, created_at, updated_at
+        FROM purchase_proposals;
+        DROP TABLE purchase_proposals;
+        ALTER TABLE purchase_proposals_new RENAME TO purchase_proposals;
+      `);
+    })();
+    db.pragma('foreign_keys = ON');
+  }
+} catch (e) {
+  console.error('Migration purchase_proposals nullable order_id:', e.message);
+  db.pragma('foreign_keys = ON');
+}
 
 // ── Seed default numbering settings if empty ──────
 if (!db.prepare("SELECT id FROM numbering_settings WHERE type='proposal'").get()) {
@@ -1012,7 +1079,7 @@ app.get('/api/process-log', requireAuth(null), (req, res) => {
 
 // DATA — WRITE  (image column saved)
 // ════════════════════════════════════════════════════
-app.post('/api/data', requireAuth(['admin','store','production']), (req, res) => {
+app.post('/api/data', requireAuth(['admin','store','production','marketing']), (req, res) => {
   const { materials=[], motors=[], productions=[], log=[], nextId } = req.body;
 
   const saveAll = db.transaction(() => {
@@ -1174,14 +1241,14 @@ app.delete('/api/stock-in/:id', requireAuth(['admin']), (req, res) => {
 // VENDOR ROUTES
 // ════════════════════════════════════════════════════
 
-app.get('/api/vendors', requireAuth(null), (req, res) => {
+app.get('/api/vendors', requireAuth(['admin','procurement']), (req, res) => {
   try {
     const rows = db.prepare('SELECT * FROM vendors ORDER BY name COLLATE NOCASE').all();
     res.json(rows);
   } catch(err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/vendors', requireAuth(['admin','procurement','marketing']), (req, res) => {
+app.post('/api/vendors', requireAuth(['admin','procurement']), (req, res) => {
   const { name, contact_person='', phone='', email='', address='', gst_no='', notes='' } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'Vendor name is required' });
   const now = new Date().toLocaleString('en-IN');
@@ -1197,7 +1264,7 @@ app.post('/api/vendors', requireAuth(['admin','procurement','marketing']), (req,
   } catch(err) { res.status(500).json({ error: err.message }); }
 });
 
-app.patch('/api/vendors/:id', requireAuth(['admin','procurement','marketing']), (req, res) => {
+app.patch('/api/vendors/:id', requireAuth(['admin','procurement']), (req, res) => {
   const id = parseInt(req.params.id);
   const vendor = db.prepare('SELECT * FROM vendors WHERE id=?').get(id);
   if (!vendor) return res.status(404).json({ error: 'Vendor not found' });
@@ -1281,7 +1348,7 @@ app.post('/api/numbering', requireAuth(['admin']), (req, res) => {
 // ORDER BOOKING & STOCK TAGGING ROUTES (Phase 2)
 // ════════════════════════════════════════════════════
 
-app.get('/api/orders', requireAuth(null), (req, res) => {
+app.get('/api/orders', requireAuth(['admin', 'marketing', 'procurement']), (req, res) => {
   try {
     const orders = db.prepare('SELECT * FROM orders ORDER BY id DESC').all();
     const bomRows = db.prepare('SELECT * FROM order_bom ORDER BY id').all();
@@ -1464,7 +1531,7 @@ function getFullProposal(id) {
   return prop;
 }
 
-app.get('/api/proposals', requireAuth(null), (req, res) => {
+app.get('/api/proposals', requireAuth(['admin', 'procurement', 'md']), (req, res) => {
   try {
     const props = db.prepare('SELECT id FROM purchase_proposals ORDER BY id DESC').all();
     res.json(props.map(p => getFullProposal(p.id)));
@@ -1528,6 +1595,66 @@ app.post('/api/proposals/from-order/:orderId', requireAuth(['admin', 'marketing'
   try {
     const proposalId = createTx();
     res.json({ success: true, existing: false, proposal: getFullProposal(proposalId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Standalone / General Purchase Proposal (non-motor-order items)
+app.post('/api/proposals/general', requireAuth(['admin', 'procurement']), (req, res) => {
+  const { department = 'General / Stores', remarks = '', items = [] } = req.body;
+  const validItems = (items || [])
+    .map(it => ({
+      material_id: parseInt(it.material_id, 10) || 0,
+      description: String(it.description || '').trim(),
+      unit: String(it.unit || 'pcs').trim(),
+      qty_proposed: parseFloat(it.qty_proposed) || 0,
+      target_date: String(it.target_date || '')
+    }))
+    .filter(it => it.description && it.qty_proposed > 0);
+
+  if (!validItems.length) {
+    return res.status(400).json({ error: 'Add at least one item with description and quantity' });
+  }
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+
+  const createGeneralTx = db.transaction(() => {
+    const proposalNo = allocateNextNumber('proposal');
+    const propRes = db.prepare(`
+      INSERT INTO purchase_proposals (
+        proposal_no, proposal_type, order_id, order_no, department,
+        ref_type, ref_no, ref_date, remarks, status, created_by, created_at, updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).run(proposalNo, 'general', null, 'GENERAL', department.trim(), 'MPR', '', now, remarks.trim(), 'Draft', who, now, now);
+
+    const proposalId = propRes.lastInsertRowid;
+    const insItem = db.prepare(`
+      INSERT INTO purchase_proposal_items (
+        proposal_id, material_id, description, unit, desn_type,
+        annual_req, reorder_level, stock_as_at, qty_pending, qty_proposed, target_date
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    `);
+
+    for (const it of validItems) {
+      const mat = it.material_id ? db.prepare('SELECT qty, min_qty FROM materials WHERE id=?').get(it.material_id) : null;
+      insItem.run(
+        proposalId, it.material_id, it.description, it.unit, '',
+        0, mat ? mat.min_qty : 0, mat ? mat.qty : 0, 0, it.qty_proposed, it.target_date
+      );
+    }
+
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Created General Purchase Proposal ${proposalNo} (${validItems.length} item(s))`, who
+    );
+
+    return proposalId;
+  });
+
+  try {
+    const proposalId = createGeneralTx();
+    res.json({ success: true, proposal: getFullProposal(proposalId) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1665,20 +1792,22 @@ app.post('/api/proposals/:id/approve', requireAuth(['admin', 'md']), (req, res) 
   const id = parseInt(req.params.id, 10);
   const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
   if (!prop) return res.status(404).json({ error: 'Proposal not found' });
-  if (!['Draft', 'Pending Approval'].includes(prop.status)) {
-    return res.status(400).json({ error: `Cannot approve proposal in status "${prop.status}"` });
+  if (prop.status === 'Rejected') {
+    return res.status(400).json({ error: 'Cannot approve a Rejected proposal' });
   }
   const { selected_quote_slot = 0, approval_remarks = '' } = req.body;
   const now = new Date().toLocaleString('en-IN');
   const who = req.session.label;
   const slot = parseInt(selected_quote_slot, 10) || 0;
+  // Keep PO Raised status if PO was already released before MD documentation sign-off
+  const nextStatus = prop.status === 'PO Raised' ? 'PO Raised' : 'Approved';
 
   db.transaction(() => {
     db.prepare(`
       UPDATE purchase_proposals
-      SET status='Approved', approved_by=?, approved_at=?, approval_remarks=?, selected_quote_slot=?, updated_at=?
+      SET status=?, approved_by=?, approved_at=?, approval_remarks=?, selected_quote_slot=?, updated_at=?
       WHERE id=?
-    `).run(who, now, approval_remarks, slot, now, id);
+    `).run(nextStatus, who, now, approval_remarks, slot, now, id);
 
     if (slot > 0) {
       db.prepare('UPDATE purchase_proposal_quotes SET is_selected = CASE WHEN slot=? THEN 1 ELSE 0 END WHERE proposal_id=?')
@@ -1722,7 +1851,7 @@ function getFullPO(id) {
   return po;
 }
 
-app.get('/api/pos', requireAuth(null), (req, res) => {
+app.get('/api/pos', requireAuth(['admin', 'procurement', 'md', 'store']), (req, res) => {
   try {
     const pos = db.prepare('SELECT id FROM purchase_orders ORDER BY id DESC').all();
     res.json(pos.map(p => getFullPO(p.id)));
@@ -1735,8 +1864,8 @@ app.post('/api/pos/from-proposal/:proposalId', requireAuth(['admin', 'procuremen
   const proposalId = parseInt(req.params.proposalId, 10);
   const prop = getFullProposal(proposalId);
   if (!prop) return res.status(404).json({ error: 'Proposal not found' });
-  if (prop.status !== 'Approved') {
-    return res.status(400).json({ error: 'Proposal must be Approved before raising a PO' });
+  if (prop.status === 'Rejected') {
+    return res.status(400).json({ error: 'Cannot raise a PO from a Rejected proposal' });
   }
 
   const existing = db.prepare("SELECT id FROM purchase_orders WHERE proposal_id=? AND status != 'Cancelled'").get(proposalId);
@@ -1899,7 +2028,7 @@ function hydrateWO(row) {
   };
 }
 
-app.get('/api/work-orders', requireAuth(null), (req, res) => {
+app.get('/api/work-orders', requireAuth(['admin', 'marketing', 'md', 'production']), (req, res) => {
   try {
     const rows = db.prepare('SELECT * FROM work_orders ORDER BY id DESC').all();
     res.json(rows.map(hydrateWO));
@@ -1993,6 +2122,100 @@ app.put('/api/work-orders/:id', requireAuth(['admin', 'marketing', 'production']
   res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
 });
 
+app.post('/api/work-orders/:id/md-sign', requireAuth(['admin', 'md']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  if (!wo) return res.status(404).json({ error: 'Work Order not found' });
+
+  const { md_remarks = '' } = req.body;
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  db.prepare('UPDATE work_orders SET md_signed_by=?, md_signed_at=?, md_remarks=?, updated_at=? WHERE id=?')
+    .run(who, now, String(md_remarks || ''), now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `MD signed Work Order ${wo.wo_no} for documentation`, who
+  );
+  res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
+});
+
+// ════════════════════════════════════════════════════
+// PHASE 6: ORDER PIPELINE, DELAY ALERTS & ADMIN RESET
+// ════════════════════════════════════════════════════
+
+app.get('/api/pipeline', requireAuth(null), (req, res) => {
+  try {
+    const today = new Date().toISOString().split('T')[0];
+    const orders = db.prepare('SELECT * FROM orders ORDER BY id DESC').all();
+    const proposals = db.prepare('SELECT id, order_id, proposal_no, status, approved_by FROM purchase_proposals').all();
+    const pos = db.prepare('SELECT id, order_id, po_no, status, vendor_name FROM purchase_orders').all();
+    const wos = db.prepare('SELECT id, order_id, wo_no, qty, status, md_signed_by FROM work_orders').all();
+
+    const pipeline = orders.map(o => {
+      const prop = proposals.find(p => p.order_id === o.id) || null;
+      const orderPOs = pos.filter(p => p.order_id === o.id);
+      const orderWOs = wos.filter(w => w.order_id === o.id && w.status !== 'Cancelled');
+      const allWOsDone = orderWOs.length > 0 && orderWOs.every(w => w.status === 'Completed');
+      const targetDate = o.delivery_confirmed || o.delivery_requested || '';
+      const isDelayed = Boolean(targetDate && targetDate < today && o.status !== 'Cancelled' && !allWOsDone);
+
+      return {
+        ...o,
+        proposal: prop,
+        pos: orderPOs,
+        workOrders: orderWOs,
+        targetDate,
+        isDelayed,
+        allWOsDone
+      };
+    });
+
+    res.json(pipeline);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/reset-specimen', requireAuth(['admin']), (req, res) => {
+  const { clearMasterData = false } = req.body || {};
+  const now = new Date().toLocaleString('en-IN');
+
+  try {
+    db.transaction(() => {
+      db.exec(`
+        DELETE FROM work_orders;
+        DELETE FROM purchase_order_items;
+        DELETE FROM purchase_orders;
+        DELETE FROM purchase_proposal_quotes;
+        DELETE FROM purchase_proposal_items;
+        DELETE FROM purchase_proposals;
+        DELETE FROM order_bom;
+        DELETE FROM orders;
+        DELETE FROM productions;
+        DELETE FROM stock_in;
+        DELETE FROM material_processing_log;
+        DELETE FROM activity_log;
+      `);
+      db.prepare('UPDATE numbering_settings SET current_counter = 0').run();
+      if (clearMasterData) {
+        db.exec(`
+          DELETE FROM bom;
+          DELETE FROM motors;
+          DELETE FROM material_process_bom;
+          DELETE FROM materials;
+          DELETE FROM vendors;
+        `);
+        db.prepare("UPDATE id_counter SET value = 1 WHERE name = 'nextId'").run();
+      }
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+        now, 'add', `Admin reset specimen transaction data${clearMasterData ? ' (+ master data)' : ''}`, req.session.label
+      );
+    })();
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/work-orders/:id/handover', requireAuth(['admin', 'marketing', 'production']), (req, res) => {
   const id = parseInt(req.params.id, 10);
   const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
@@ -2018,6 +2241,100 @@ app.post('/api/work-orders/:id/handover', requireAuth(['admin', 'marketing', 'pr
     now, 'add', `Updated department handover log for ${wo.wo_no} (${nextStatus})`, req.session.label
   );
   res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
+});
+
+app.post('/api/work-orders/:id/md-sign', requireAuth(['admin', 'md']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
+  if (!wo) return res.status(404).json({ error: 'Work Order not found' });
+
+  const { md_remarks = '' } = req.body;
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  db.prepare('UPDATE work_orders SET md_signed_by=?, md_signed_at=?, md_remarks=?, updated_at=? WHERE id=?')
+    .run(who, now, String(md_remarks || ''), now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `MD signed Work Order ${wo.wo_no} for documentation`, who
+  );
+  res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
+});
+
+// ════════════════════════════════════════════════════
+// PHASE 6: ORDER PIPELINE, DELAY ALERTS & ADMIN RESET
+// ════════════════════════════════════════════════════
+
+app.get('/api/pipeline', requireAuth(null), (req, res) => {
+  try {
+    const today = new Date().toISOString().split('T')[0];
+    const orders = db.prepare('SELECT * FROM orders ORDER BY id DESC').all();
+    const proposals = db.prepare('SELECT id, order_id, proposal_no, status, approved_by FROM purchase_proposals').all();
+    const pos = db.prepare('SELECT id, order_id, po_no, status, vendor_name FROM purchase_orders').all();
+    const wos = db.prepare('SELECT id, order_id, wo_no, qty, status, md_signed_by FROM work_orders').all();
+
+    const pipeline = orders.map(o => {
+      const prop = proposals.find(p => p.order_id === o.id) || null;
+      const orderPOs = pos.filter(p => p.order_id === o.id);
+      const orderWOs = wos.filter(w => w.order_id === o.id && w.status !== 'Cancelled');
+      const allWOsDone = orderWOs.length > 0 && orderWOs.every(w => w.status === 'Completed');
+      const targetDate = o.delivery_confirmed || o.delivery_requested || '';
+      const isDelayed = Boolean(targetDate && targetDate < today && o.status !== 'Cancelled' && !allWOsDone);
+
+      return {
+        ...o,
+        proposal: prop,
+        pos: orderPOs,
+        workOrders: orderWOs,
+        targetDate,
+        isDelayed,
+        allWOsDone
+      };
+    });
+
+    res.json(pipeline);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/admin/reset-specimen', requireAuth(['admin']), (req, res) => {
+  const { clearMasterData = false } = req.body || {};
+  const now = new Date().toLocaleString('en-IN');
+
+  try {
+    db.transaction(() => {
+      db.exec(`
+        DELETE FROM work_orders;
+        DELETE FROM purchase_order_items;
+        DELETE FROM purchase_orders;
+        DELETE FROM purchase_proposal_quotes;
+        DELETE FROM purchase_proposal_items;
+        DELETE FROM purchase_proposals;
+        DELETE FROM order_bom;
+        DELETE FROM orders;
+        DELETE FROM productions;
+        DELETE FROM stock_in;
+        DELETE FROM material_processing_log;
+        DELETE FROM activity_log;
+      `);
+      db.prepare('UPDATE numbering_settings SET current_counter = 0').run();
+      if (clearMasterData) {
+        db.exec(`
+          DELETE FROM bom;
+          DELETE FROM motors;
+          DELETE FROM material_process_bom;
+          DELETE FROM materials;
+          DELETE FROM vendors;
+        `);
+        db.prepare("UPDATE id_counter SET value = 1 WHERE name = 'nextId'").run();
+      }
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+        now, 'add', `Admin reset specimen transaction data${clearMasterData ? ' (+ master data)' : ''}`, req.session.label
+      );
+    })();
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ════════════════════════════════════════════════════
@@ -2144,7 +2461,7 @@ app.listen(PORT, '0.0.0.0', () => {
   queueAlertCheck('startup');
   console.log('');
   console.log('  ╔════════════════════════════════════════════╗');
-  console.log('  ║   MOTORSTOCK — Server v5.5 (Phase 5)        ║');
+  console.log('  ║   MOTORSTOCK — Server v6.0 (Full ERP)       ║');
   console.log('  ╠════════════════════════════════════════════╣');
   console.log(`  ║  Local  : http://localhost:${PORT}             ║`);
   console.log(`  ║  Network: http://${getLocalIP()}:${PORT}         ║`);
