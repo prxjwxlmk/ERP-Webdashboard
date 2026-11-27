@@ -299,7 +299,7 @@ select option { background:var(--surface2); }
   <div class="login-box">
     <div class="login-header">
       <div class="login-logo">NGEF (HUBLI) Ltd.</div>
-      <div class="login-tagline">Motor Manufacturing Inventory · v5.3</div>
+      <div class="login-tagline">Motor Manufacturing Inventory · v5.4</div>
     </div>
     <div class="login-body">
       <div class="login-error" id="login-error"></div>
@@ -348,7 +348,7 @@ select option { background:var(--surface2); }
 <nav class="sidebar">
   <div class="logo">
     <div class="logo-title">NGEF (HUBLI) Ltd.</div>
-    <div class="logo-sub">Mfg. Inventory v5.3</div>
+    <div class="logo-sub">Mfg. Inventory v5.4</div>
   </div>
   <div class="nav">
     <div class="nav-item active" id="nav-dashboard"  onclick="showSection('dashboard')">
@@ -368,6 +368,9 @@ select option { background:var(--surface2); }
     </div>
     <div class="nav-item hidden" id="nav-proposals" onclick="showSection('proposals')">
       <span class="nav-icon">📄</span> Proposals
+    </div>
+    <div class="nav-item hidden" id="nav-pos" onclick="showSection('pos')">
+      <span class="nav-icon">🧾</span> Purchase Orders
     </div>
     <div class="nav-item" id="nav-production" onclick="showSection('production')">
       <span class="nav-icon">◉</span> Production Entry
@@ -1000,6 +1003,22 @@ select option { background:var(--surface2); }
       </div>
     </div>
 
+    <!-- ── PURCHASE ORDERS (Phase 4) ── -->
+    <div class="section" id="sec-pos">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">🧾 PURCHASE ORDERS &amp; GOODS RECEIPT</div>
+          <span id="po-count" style="font-size:12px;color:var(--muted);font-family:var(--font-mono)"></span>
+        </div>
+        <div class="card-search-row">
+          <input id="po-search" placeholder="Search by PO no, proposal no, order no, vendor, status..." oninput="renderPOList()"/>
+        </div>
+        <div id="pos-list-wrap">
+          <div class="empty-state"><div class="empty-icon">🧾</div>No Purchase Orders raised yet. Approve a Purchase Proposal and click "Raise PO".</div>
+        </div>
+      </div>
+    </div>
+
     <!-- ── VENDORS ── -->
     <div class="section" id="sec-vendors">
       <div class="card" id="add-vendor-card">
@@ -1139,13 +1158,13 @@ let currentSession = null; // { token, role, label }
 
 // Role permissions
 const ROLE_CONFIG = {
-  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
-  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  procurement: { nav:['dashboard','inventory','orders','proposals','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  md:          { nav:['dashboard','inventory','orders','proposals','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
-  store:       { nav:['dashboard','inventory','stockin','orders','proposals','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
+  admin:       { nav:['dashboard','inventory','stockin','motors','orders','proposals','pos','production','process','vendors','log','reports','alerts','settings'], canEdit:true,  canProduce:true,  canAddMotor:true,  canClearLog:true,  canStockIn:true },
+  marketing:   { nav:['dashboard','inventory','motors','orders','proposals','pos','vendors','log','reports'],   canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  procurement: { nav:['dashboard','inventory','orders','proposals','pos','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  md:          { nav:['dashboard','inventory','orders','proposals','pos','vendors','log','reports'],            canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  store:       { nav:['dashboard','inventory','stockin','orders','proposals','pos','vendors','log','reports'],  canEdit:true,  canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:true },
   production:  { nav:['dashboard','inventory','orders','production','process','log','reports'], canEdit:false, canProduce:true,  canAddMotor:false, canClearLog:false, canStockIn:false },
-  viewer:      { nav:['dashboard','inventory','orders','proposals','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
+  viewer:      { nav:['dashboard','inventory','orders','proposals','pos','log','reports'],                      canEdit:false, canProduce:false, canAddMotor:false, canClearLog:false, canStockIn:false },
 };
 
 async function doLogin() {
@@ -1227,7 +1246,7 @@ function applyRoleUI() {
   document.getElementById('sidebar-footer').textContent = `${label} · ⚙ Motor Manufacturing`;
 
   // Show/hide nav items by role
-  const allNavIds = ['dashboard','inventory','stockin','motors','orders','proposals','production','process','vendors','log','reports','alerts','settings'];
+  const allNavIds = ['dashboard','inventory','stockin','motors','orders','proposals','pos','production','process','vendors','log','reports','alerts','settings'];
   allNavIds.forEach(id => {
     const el = document.getElementById('nav-' + id);
     if (!el) return;
@@ -1459,6 +1478,7 @@ const pageMeta = {
   alerts:      ['ALERT SETTINGS',   'Configure email alerts for low stock — Admin only'],
   orders:      ['ORDERS',           'Book orders, customize order BOM, tag available stock & track shortfalls'],
   proposals:   ['PURCHASE PROPOSALS', 'Draft proposals from order shortfalls, compare up to 3 supplier quotes (Form 8077)'],
+  pos:         ['PURCHASE ORDERS',    'Raise POs from approved proposals and receive goods into stock'],
   vendors:     ['VENDORS',          'Manage approved vendor directory'],
   settings:    ['SETTINGS',         'Configure numbering formats and system options — Admin only'],
 };
@@ -1488,6 +1508,7 @@ function showSection(id) {
   if (id === 'alerts')      loadAlertConfig();
   if (id === 'orders')      initOrdersSection();
   if (id === 'proposals')   initProposalsSection();
+  if (id === 'pos')         initPOSection();
   if (id === 'vendors')     loadVendors();
   if (id === 'settings')    loadNumberingSettings();
 }
@@ -2578,7 +2599,7 @@ function exportPDF(type) {
     <tbody>${dataRows}</tbody>
   </table>
   <div class="footer">
-    <span>NGEF (HUBLI) Ltd. · MotorStock v5.3 · Confidential</span>
+    <span>NGEF (HUBLI) Ltd. · MotorStock v5.4 · Confidential</span>
     <span>Exported: ${now}</span>
   </div>
   <script>window.onload=()=>{window.print();}<\/script>
@@ -3397,6 +3418,8 @@ function renderProposalsList() {
   const countEl = document.getElementById('prop-count');
   const search = (document.getElementById('prop-search')?.value || '').trim().toLowerCase();
   const canEdit = currentSession && ['admin', 'procurement', 'marketing'].includes(currentSession.role);
+  const canApprove = currentSession && ['admin', 'md'].includes(currentSession.role);
+  const canRaisePO = currentSession && ['admin', 'procurement'].includes(currentSession.role);
   const canDelete = currentSession && currentSession.role === 'admin';
 
   let filtered = proposalsList;
@@ -3423,8 +3446,12 @@ function renderProposalsList() {
       <td>${(p.quotes || []).length} / 3 quote(s)</td>
       <td><span class="badge ${badgeCls}">${p.status}</span></td>
       <td style="font-size:11px;color:var(--muted)">${p.created_by} · ${p.created_at}</td>
-      <td style="display:flex;gap:6px;justify-content:flex-end">
-        <button class="btn btn-ghost btn-sm" onclick="editProposal(${p.id})">${canEdit ? 'Edit / Quotes' : 'View'}</button>
+      <td style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">
+        <button class="btn btn-ghost btn-sm" onclick="editProposal(${p.id})">${canEdit && ['Draft','Rejected'].includes(p.status) ? 'Edit / Quotes' : 'View'}</button>
+        ${canEdit && ['Draft','Rejected'].includes(p.status) ? `<button class="btn btn-primary btn-sm" onclick="submitProposalForApproval(${p.id})">Submit</button>` : ''}
+        ${canApprove && ['Draft','Pending Approval'].includes(p.status) ? `<button class="btn btn-primary btn-sm" onclick="approveProposalPrompt(${p.id})">✓ Approve</button>` : ''}
+        ${canApprove && ['Draft','Pending Approval'].includes(p.status) ? `<button class="btn btn-danger btn-sm" onclick="rejectProposalPrompt(${p.id})">✕ Reject</button>` : ''}
+        ${canRaisePO && p.status === 'Approved' ? `<button class="btn btn-primary btn-sm" onclick="raisePOFromProposal(${p.id})">Raise PO</button>` : ''}
         <button class="btn btn-ghost btn-sm" onclick="printProposalForm8077(${p.id})">🖨 Print</button>
         ${canDelete && p.status === 'Draft' ? `<button class="btn btn-danger btn-sm" onclick="deleteProposal(${p.id})">✕</button>` : ''}
       </td>
@@ -3751,6 +3778,245 @@ function printProposalForm8077(id) {
   <script>window.onload=()=>window.print();<\/script>
   </body></html>`;
 
+  const w = window.open('', '_blank');
+  w.document.write(html);
+  w.document.close();
+}
+
+// ════════════════════════════════════════════════════
+// PROPOSAL APPROVAL & PURCHASE ORDERS (Phase 4)
+// ════════════════════════════════════════════════════
+let posList = [];
+let expandedPoId = null;
+
+async function submitProposalForApproval(id) {
+  try {
+    const res = await fetch(`/api/proposals/${id}/submit`, {
+      method: 'POST',
+      headers: { 'x-session-token': currentSession.token }
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Submit failed', 'error'); return; }
+    toast(`✓ Proposal ${data.proposal.proposal_no} submitted for MD approval`, 'success');
+    await loadProposals();
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function approveProposalPrompt(id) {
+  const prop = proposalsList.find(p => p.id === id);
+  if (!prop) return;
+  let slot = 0;
+  if ((prop.quotes || []).length) {
+    const qDesc = prop.quotes.map(q => `${q.slot}: ${q.supplier_name} (Rs. ${q.total_order_value})`).join('\n');
+    const ans = prompt(`Select approved supplier slot (1, 2, or 3; leave 0 if none):\n${qDesc}`, String(prop.quotes[0].slot || 1));
+    if (ans === null) return;
+    slot = parseInt(ans, 10) || 0;
+  }
+  const remarks = prompt('Approval remarks (optional):', prop.approval_remarks || '') ?? '';
+  try {
+    const res = await fetch(`/api/proposals/${id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ selected_quote_slot: slot, approval_remarks: remarks })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Approval failed', 'error'); return; }
+    toast(`✓ Proposal ${data.proposal.proposal_no} Approved`, 'success');
+    await loadProposals();
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function rejectProposalPrompt(id) {
+  const reason = prompt('Reason for rejection:');
+  if (reason === null) return;
+  try {
+    const res = await fetch(`/api/proposals/${id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({ approval_remarks: reason })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Reject failed', 'error'); return; }
+    toast(`Proposal ${data.proposal.proposal_no} Rejected`, 'info');
+    await loadProposals();
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function raisePOFromProposal(proposalId) {
+  const prop = proposalsList.find(p => p.id === proposalId);
+  if (!prop) return;
+  const selectedQ = (prop.quotes || []).find(q => q.slot === prop.selected_quote_slot) || (prop.quotes || [])[0];
+  const vendorName = prompt('Vendor / Supplier Name for PO:', selectedQ?.supplier_name || '');
+  if (!vendorName || !vendorName.trim()) return;
+  const notes = prompt('PO Notes (optional):', '') ?? '';
+  try {
+    const res = await fetch(`/api/pos/from-proposal/${proposalId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify({
+        vendor_id: selectedQ?.vendor_id || null,
+        vendor_name: vendorName.trim(),
+        payment_terms: selectedQ?.payment_terms || '',
+        delivery_terms: selectedQ?.delivery_terms || '',
+        total_value: selectedQ?.total_order_value || 0,
+        notes
+      })
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Could not raise PO', 'error'); return; }
+    toast(`✓ Purchase Order ${data.po.po_no} raised to ${data.po.vendor_name}`, 'success');
+    showSection('pos');
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+async function initPOSection() {
+  if (!currentSession || currentSession.token === 'offline') return;
+  try {
+    const res = await fetch('/api/pos', { headers: { 'x-session-token': currentSession.token } });
+    if (res.status === 401) { doLogout(); return; }
+    posList = await res.json();
+    renderPOList();
+  } catch (e) {
+    document.getElementById('pos-list-wrap').innerHTML =
+      '<div class="empty-state"><div class="empty-icon">🧾</div>Could not load Purchase Orders</div>';
+  }
+}
+
+function togglePODetails(id) {
+  expandedPoId = expandedPoId === id ? null : id;
+  renderPOList();
+}
+
+function renderPOList() {
+  const wrap = document.getElementById('pos-list-wrap');
+  const countEl = document.getElementById('po-count');
+  const search = (document.getElementById('po-search')?.value || '').trim().toLowerCase();
+  const canReceive = currentSession && ['admin', 'store'].includes(currentSession.role);
+
+  let filtered = posList;
+  if (search) {
+    filtered = filtered.filter(p =>
+      p.po_no.toLowerCase().includes(search) ||
+      p.proposal_no.toLowerCase().includes(search) ||
+      p.order_no.toLowerCase().includes(search) ||
+      p.vendor_name.toLowerCase().includes(search) ||
+      p.status.toLowerCase().includes(search)
+    );
+  }
+  if (countEl) countEl.textContent = `${filtered.length} PO${filtered.length !== 1 ? 's' : ''}`;
+
+  if (!filtered.length) {
+    wrap.innerHTML = posList.length
+      ? '<div class="empty-state"><div class="empty-icon">🧾</div>No POs match your search</div>'
+      : '<div class="empty-state"><div class="empty-icon">🧾</div>No Purchase Orders raised yet.</div>';
+    return;
+  }
+
+  const today = new Date().toISOString().split('T')[0];
+  const rows = filtered.map(po => {
+    const badgeCls = po.status === 'Completed' ? 'badge-ok' : po.status === 'Cancelled' ? 'badge-low' : 'badge-warn';
+    const detailRow = expandedPoId === po.id ? `
+      <tr class="expanded-row">
+        <td colspan="7">
+          <div class="expanded-panel">
+            <div style="display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--muted);font-family:var(--font-mono)">
+              <span>Payment: <strong style="color:var(--text)">${po.payment_terms || '—'}</strong></span>
+              <span>Delivery: <strong style="color:var(--text)">${po.delivery_terms || '—'}</strong></span>
+              <span>Total Value: <strong style="color:var(--text)">Rs. ${po.total_value || 0}</strong></span>
+            </div>
+            <table>
+              <thead><tr><th>Material</th><th>Ordered</th><th>Received</th><th>Pending</th>${canReceive && po.status !== 'Completed' ? '<th>Receive Now</th>' : ''}</tr></thead>
+              <tbody>
+                ${(po.items || []).map(it => {
+                  const rem = Math.max(0, Math.round((it.qty_ordered - it.qty_received) * 1000) / 1000);
+                  return `<tr>
+                    <td>${it.description} (${it.unit})</td>
+                    <td style="font-family:var(--font-mono)">${it.qty_ordered}</td>
+                    <td style="font-family:var(--font-mono);color:var(--green)">${it.qty_received}</td>
+                    <td style="font-family:var(--font-mono);color:${rem > 0 ? 'var(--yellow)' : 'var(--green)'}">${rem}</td>
+                    ${canReceive && po.status !== 'Completed' ? `<td style="width:130px"><input id="po-rec-${po.id}-${it.id}" type="number" min="0" step="0.01" value="${rem}" style="width:100%"/></td>` : ''}
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+            ${canReceive && po.status !== 'Completed' && po.status !== 'Cancelled' ? `
+              <div style="display:grid;grid-template-columns:1fr 1fr 2fr auto;gap:10px;align-items:end">
+                <div class="form-group"><label>Invoice No.</label><input id="po-inv-${po.id}" placeholder="e.g. INV-2026-11"/></div>
+                <div class="form-group"><label>Received Date</label><input id="po-date-${po.id}" type="date" value="${today}"/></div>
+                <div class="form-group"><label>Notes</label><input id="po-notes-${po.id}" placeholder="Optional receipt notes"/></div>
+                <button class="btn btn-primary" onclick="receiveAgainstPO(${po.id})">⬇ RECORD RECEIPT</button>
+              </div>` : ''}
+          </div>
+        </td>
+      </tr>` : '';
+
+    return `<tr>
+      <td style="font-family:var(--font-mono)"><strong>${po.po_no}</strong></td>
+      <td style="font-family:var(--font-mono);font-size:12px">${po.proposal_no} · ${po.order_no}</td>
+      <td>${po.vendor_name}</td>
+      <td style="font-family:var(--font-mono)">Rs. ${po.total_value || 0}</td>
+      <td><span class="badge ${badgeCls}">${po.status}</span></td>
+      <td style="font-size:11px;color:var(--muted)">${po.created_by} · ${po.created_at}</td>
+      <td style="display:flex;gap:6px;justify-content:flex-end">
+        <button class="btn btn-primary btn-sm" onclick="togglePODetails(${po.id})">${expandedPoId === po.id ? 'Hide' : (canReceive && po.status !== 'Completed' ? 'Receive / Items' : 'Items')}</button>
+        <button class="btn btn-ghost btn-sm" onclick="printPO(${po.id})">🖨 Print PO</button>
+      </td>
+    </tr>${detailRow}`;
+  }).join('');
+
+  wrap.innerHTML = `<table>
+    <thead><tr><th>PO No</th><th>Proposal / Order</th><th>Vendor</th><th>Total Value</th><th>Status</th><th>Created</th><th></th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+async function receiveAgainstPO(poId) {
+  const po = posList.find(p => p.id === poId);
+  if (!po) return;
+  const items = (po.items || []).map(it => ({
+    id: it.id,
+    qty: parseFloat(document.getElementById(`po-rec-${poId}-${it.id}`)?.value) || 0
+  })).filter(x => x.qty > 0);
+  if (!items.length) { toast('Enter at least one received quantity', 'error'); return; }
+
+  const body = {
+    invoice_no: document.getElementById(`po-inv-${poId}`)?.value.trim() || '',
+    received_date: document.getElementById(`po-date-${poId}`)?.value || new Date().toISOString().split('T')[0],
+    notes: document.getElementById(`po-notes-${poId}`)?.value.trim() || '',
+    items
+  };
+
+  try {
+    const res = await fetch(`/api/pos/${poId}/receive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+      body: JSON.stringify(body)
+    });
+    const data = await readApiJson(res);
+    if (!res.ok) { toast(data.error || 'Receipt failed', 'error'); return; }
+    toast(`✓ Stock received against ${po.po_no} (${data.po.status})`, 'success');
+    await loadData();
+    initPOSection();
+  } catch (e) { toast('Server error', 'error'); }
+}
+
+function printPO(poId) {
+  const po = posList.find(p => p.id === poId);
+  if (!po) return;
+  const rows = (po.items || []).map((it, i) => `
+    <tr><td>${i + 1}</td><td>${it.description}</td><td>${it.unit}</td><td>${it.qty_ordered}</td><td>${it.qty_received}</td></tr>
+  `).join('');
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>${po.po_no}</title>
+  <style>body{font-family:Arial,sans-serif;margin:24px;font-size:12px}table{width:100%;border-collapse:collapse;margin:14px 0}th,td{border:1px solid #222;padding:6px;text-align:left}th{background:#f2f2f2}</style>
+  </head><body>
+  <h2>NGEF (HUBLI) Ltd. — PURCHASE ORDER</h2>
+  <p><strong>PO No:</strong> ${po.po_no} &nbsp;|&nbsp; <strong>Date:</strong> ${po.created_at} &nbsp;|&nbsp; <strong>Status:</strong> ${po.status}</p>
+  <p><strong>Vendor:</strong> M/s. ${po.vendor_name} &nbsp;|&nbsp; <strong>Ref Proposal:</strong> ${po.proposal_no} (Order ${po.order_no})</p>
+  <p><strong>Payment Terms:</strong> ${po.payment_terms || '—'} &nbsp;|&nbsp; <strong>Delivery Terms:</strong> ${po.delivery_terms || '—'}</p>
+  <table><thead><tr><th>#</th><th>Material Description</th><th>Unit</th><th>Qty Ordered</th><th>Qty Received</th></tr></thead><tbody>${rows}</tbody></table>
+  <p><strong>Total Order Value:</strong> Rs. ${po.total_value || 0}</p>
+  <p><strong>Notes:</strong> ${po.notes || '—'}</p>
+  <script>window.onload=()=>window.print();<\/script></body></html>`;
   const w = window.open('', '_blank');
   w.document.write(html);
   w.document.close();

@@ -229,6 +229,8 @@ db.exec(`
     audit_status     TEXT    NOT NULL DEFAULT 'not_required',
     audit_notes      TEXT    NOT NULL DEFAULT '',
     dept_reply       TEXT    NOT NULL DEFAULT '',
+    approval_remarks TEXT    NOT NULL DEFAULT '',
+    selected_quote_slot INTEGER NOT NULL DEFAULT 0,
     created_by       TEXT    NOT NULL DEFAULT '—',
     created_at       TEXT    NOT NULL,
     updated_at       TEXT    NOT NULL
@@ -275,6 +277,35 @@ db.exec(`
     other_terms        TEXT    NOT NULL DEFAULT '',
     is_selected        INTEGER NOT NULL DEFAULT 0
   );
+
+  CREATE TABLE IF NOT EXISTS purchase_orders (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_no          TEXT    NOT NULL UNIQUE,
+    proposal_id    INTEGER NOT NULL REFERENCES purchase_proposals(id),
+    proposal_no    TEXT    NOT NULL,
+    order_id       INTEGER NOT NULL,
+    order_no       TEXT    NOT NULL,
+    vendor_id      INTEGER,
+    vendor_name    TEXT    NOT NULL,
+    payment_terms  TEXT    NOT NULL DEFAULT '',
+    delivery_terms TEXT    NOT NULL DEFAULT '',
+    total_value    REAL    NOT NULL DEFAULT 0,
+    status         TEXT    NOT NULL DEFAULT 'Issued',
+    notes          TEXT    NOT NULL DEFAULT '',
+    created_by     TEXT    NOT NULL DEFAULT '—',
+    created_at     TEXT    NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS purchase_order_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    po_id        INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+    material_id  INTEGER NOT NULL,
+    description  TEXT    NOT NULL,
+    unit         TEXT    NOT NULL DEFAULT '',
+    qty_ordered  REAL    NOT NULL,
+    qty_received REAL    NOT NULL DEFAULT 0,
+    unit_price   REAL    NOT NULL DEFAULT 0
+  );
 `);
 
 // ── Add image and type columns to existing tables if missing ──────
@@ -296,6 +327,8 @@ try { db.exec("ALTER TABLE productions ADD COLUMN customer_name TEXT DEFAULT '�
 try { db.exec("ALTER TABLE productions ADD COLUMN customer_contact TEXT DEFAULT '—'"); } catch(e) {}
 try { db.exec("ALTER TABLE productions ADD COLUMN received_date TEXT DEFAULT '—'"); } catch(e) {}
 try { db.exec("ALTER TABLE productions ADD COLUMN delivery_date TEXT DEFAULT '—'"); } catch(e) {}
+try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN approval_remarks TEXT NOT NULL DEFAULT ''"); } catch(e) {}
+try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN selected_quote_slot INTEGER NOT NULL DEFAULT 0"); } catch(e) {}
 
 // ── Seed default numbering settings if empty ──────
 if (!db.prepare("SELECT id FROM numbering_settings WHERE type='proposal'").get()) {
@@ -1594,6 +1627,239 @@ app.delete('/api/proposals/:id', requireAuth(['admin']), (req, res) => {
   }
 });
 
+// ── Proposal Approval Workflow (Phase 4) ──────────────────────────
+app.post('/api/proposals/:id/submit', requireAuth(['admin', 'procurement', 'marketing']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+  if (!['Draft', 'Rejected'].includes(prop.status)) {
+    return res.status(400).json({ error: `Cannot submit proposal in status "${prop.status}"` });
+  }
+  const now = new Date().toLocaleString('en-IN');
+  db.prepare("UPDATE purchase_proposals SET status='Pending Approval', updated_at=? WHERE id=?").run(now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `Submitted Purchase Proposal ${prop.proposal_no} for MD Approval`, req.session.label
+  );
+  res.json({ success: true, proposal: getFullProposal(id) });
+});
+
+app.post('/api/proposals/:id/approve', requireAuth(['admin', 'md']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+  if (!['Draft', 'Pending Approval'].includes(prop.status)) {
+    return res.status(400).json({ error: `Cannot approve proposal in status "${prop.status}"` });
+  }
+  const { selected_quote_slot = 0, approval_remarks = '' } = req.body;
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  const slot = parseInt(selected_quote_slot, 10) || 0;
+
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE purchase_proposals
+      SET status='Approved', approved_by=?, approved_at=?, approval_remarks=?, selected_quote_slot=?, updated_at=?
+      WHERE id=?
+    `).run(who, now, approval_remarks, slot, now, id);
+
+    if (slot > 0) {
+      db.prepare('UPDATE purchase_proposal_quotes SET is_selected = CASE WHEN slot=? THEN 1 ELSE 0 END WHERE proposal_id=?')
+        .run(slot, id);
+    }
+
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Approved Purchase Proposal ${prop.proposal_no}${slot ? ` (Supplier ${slot})` : ''}`, who
+    );
+  })();
+
+  res.json({ success: true, proposal: getFullProposal(id) });
+});
+
+app.post('/api/proposals/:id/reject', requireAuth(['admin', 'md']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const prop = db.prepare('SELECT * FROM purchase_proposals WHERE id=?').get(id);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+  if (prop.status === 'PO Raised') return res.status(400).json({ error: 'Cannot reject a proposal with PO raised' });
+
+  const { approval_remarks = '' } = req.body;
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  db.prepare(`
+    UPDATE purchase_proposals SET status='Rejected', approved_by=?, approved_at=?, approval_remarks=?, updated_at=? WHERE id=?
+  `).run(who, now, approval_remarks, now, id);
+  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+    now, 'add', `Rejected Purchase Proposal ${prop.proposal_no}${approval_remarks ? ': ' + approval_remarks : ''}`, who
+  );
+  res.json({ success: true, proposal: getFullProposal(id) });
+});
+
+// ════════════════════════════════════════════════════
+// PURCHASE ORDERS & GOODS RECEIPT ROUTES (Phase 4)
+// ════════════════════════════════════════════════════
+
+function getFullPO(id) {
+  const po = db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(id);
+  if (!po) return null;
+  po.items = db.prepare('SELECT * FROM purchase_order_items WHERE po_id=? ORDER BY id').all(id);
+  return po;
+}
+
+app.get('/api/pos', requireAuth(null), (req, res) => {
+  try {
+    const pos = db.prepare('SELECT id FROM purchase_orders ORDER BY id DESC').all();
+    res.json(pos.map(p => getFullPO(p.id)));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/pos/from-proposal/:proposalId', requireAuth(['admin', 'procurement']), (req, res) => {
+  const proposalId = parseInt(req.params.proposalId, 10);
+  const prop = getFullProposal(proposalId);
+  if (!prop) return res.status(404).json({ error: 'Proposal not found' });
+  if (prop.status !== 'Approved') {
+    return res.status(400).json({ error: 'Proposal must be Approved before raising a PO' });
+  }
+
+  const existing = db.prepare("SELECT id FROM purchase_orders WHERE proposal_id=? AND status != 'Cancelled'").get(proposalId);
+  if (existing) return res.json({ success: true, existing: true, po: getFullPO(existing.id) });
+
+  const {
+    vendor_id = null,
+    vendor_name = '',
+    payment_terms = '',
+    delivery_terms = '',
+    total_value = 0,
+    notes = ''
+  } = req.body;
+
+  const selectedQuote = (prop.quotes || []).find(q => q.slot === prop.selected_quote_slot) || (prop.quotes || [])[0] || null;
+  const finalVendorName = (vendor_name || selectedQuote?.supplier_name || '').trim();
+  if (!finalVendorName) {
+    return res.status(400).json({ error: 'Vendor name is required to raise a PO' });
+  }
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+
+  const createPoTx = db.transaction(() => {
+    const poNo = allocateNextNumber('po');
+    const poRes = db.prepare(`
+      INSERT INTO purchase_orders (
+        po_no, proposal_id, proposal_no, order_id, order_no,
+        vendor_id, vendor_name, payment_terms, delivery_terms,
+        total_value, status, notes, created_by, created_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `).run(
+      poNo, prop.id, prop.proposal_no, prop.order_id, prop.order_no,
+      vendor_id || selectedQuote?.vendor_id || null,
+      finalVendorName,
+      payment_terms || selectedQuote?.payment_terms || '',
+      delivery_terms || selectedQuote?.delivery_terms || '',
+      parseFloat(total_value) || selectedQuote?.total_order_value || 0,
+      'Issued', notes.trim(), who, now
+    );
+
+    const poId = poRes.lastInsertRowid;
+    const insItem = db.prepare(`
+      INSERT INTO purchase_order_items (po_id, material_id, description, unit, qty_ordered, qty_received, unit_price)
+      VALUES (?,?,?,?,?,?,?)
+    `);
+    for (const it of (prop.items || [])) {
+      insItem.run(poId, it.material_id, it.description, it.unit, it.qty_proposed, 0, 0);
+    }
+
+    db.prepare("UPDATE purchase_proposals SET status='PO Raised', updated_at=? WHERE id=?").run(now, prop.id);
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Raised Purchase Order ${poNo} to ${finalVendorName} from ${prop.proposal_no}`, who
+    );
+
+    return poId;
+  });
+
+  try {
+    const poId = createPoTx();
+    res.json({ success: true, existing: false, po: getFullPO(poId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => {
+  const poId = parseInt(req.params.id, 10);
+  const po = getFullPO(poId);
+  if (!po) return res.status(404).json({ error: 'Purchase Order not found' });
+  if (po.status === 'Cancelled' || po.status === 'Completed') {
+    return res.status(400).json({ error: `Cannot receive against a ${po.status} PO` });
+  }
+
+  const {
+    invoice_no = '',
+    received_date = new Date().toISOString().split('T')[0],
+    notes = '',
+    items = []
+  } = req.body;
+
+  const receipts = (items || [])
+    .map(i => ({ id: parseInt(i.id, 10), qty: parseFloat(i.qty) || 0 }))
+    .filter(i => i.id && i.qty > 0);
+
+  if (!receipts.length) {
+    return res.status(400).json({ error: 'Enter at least one received quantity greater than 0' });
+  }
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+
+  const receiveTx = db.transaction(() => {
+    for (const r of receipts) {
+      const poItem = po.items.find(x => x.id === r.id);
+      if (!poItem) throw new Error(`PO item ${r.id} not found`);
+
+      db.prepare('UPDATE purchase_order_items SET qty_received = ROUND(qty_received + ?, 3) WHERE id = ?')
+        .run(r.qty, poItem.id);
+
+      if (poItem.material_id) {
+        db.prepare('UPDATE materials SET qty = ROUND(qty + ?, 3) WHERE id = ?')
+          .run(r.qty, poItem.material_id);
+
+        db.prepare(`
+          INSERT INTO stock_in (material_id, material_name, qty_received, invoice_no, received_date, timestamp, received_by, notes)
+          VALUES (?,?,?,?,?,?,?,?)
+        `).run(
+          poItem.material_id,
+          poItem.description,
+          r.qty,
+          invoice_no || po.po_no,
+          received_date,
+          now,
+          who,
+          notes ? `${po.po_no} — ${notes}` : `Against ${po.po_no}`
+        );
+      }
+
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+        now, 'restock',
+        `PO Receipt (${po.po_no}): ${poItem.description} +${r.qty} ${poItem.unit}${invoice_no ? ' · Invoice: ' + invoice_no : ''}`,
+        who
+      );
+    }
+
+    const updatedItems = db.prepare('SELECT qty_ordered, qty_received FROM purchase_order_items WHERE po_id=?').all(poId);
+    const allComplete = updatedItems.every(x => x.qty_received >= x.qty_ordered);
+    const nextStatus = allComplete ? 'Completed' : 'Partially Received';
+    db.prepare('UPDATE purchase_orders SET status=? WHERE id=?').run(nextStatus, poId);
+  });
+
+  try {
+    receiveTx();
+    queueAlertCheck('po-receive');
+    res.json({ success: true, po: getFullPO(poId) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // ════════════════════════════════════════════════════
 // MIGRATION — Import data.json into SQLite (one-time)
 // ════════════════════════════════════════════════════
@@ -1718,7 +1984,7 @@ app.listen(PORT, '0.0.0.0', () => {
   queueAlertCheck('startup');
   console.log('');
   console.log('  ╔════════════════════════════════════════════╗');
-  console.log('  ║   MOTORSTOCK — Server v5.3 (Phase 3)        ║');
+  console.log('  ║   MOTORSTOCK — Server v5.4 (Phase 4)        ║');
   console.log('  ╠════════════════════════════════════════════╣');
   console.log(`  ║  Local  : http://localhost:${PORT}             ║`);
   console.log(`  ║  Network: http://${getLocalIP()}:${PORT}         ║`);
