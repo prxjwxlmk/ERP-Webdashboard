@@ -8,8 +8,8 @@ const multer   = require('multer');
 const nodemailer = require('nodemailer');
 
 const app     = express();
-const PORT    = 8080;
-const DB_FILE    = path.join(__dirname, 'motorstock.db');
+const PORT    = Number(process.env.PORT) || 8080;
+const DB_FILE    = process.env.DB_FILE ? path.resolve(process.env.DB_FILE) : path.join(__dirname, 'motorstock.db');
 const AUTH_FILE  = path.join(__dirname, 'auth.json');
 const ALERT_FILE = path.join(__dirname, 'alert-config.json');
 const UPLOADS_DIR  = path.join(__dirname, 'uploads');
@@ -121,16 +121,19 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS stock_in (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    material_id   INTEGER NOT NULL,
-    material_name TEXT    NOT NULL,
-    qty_received  REAL    NOT NULL,
-    invoice_no    TEXT    NOT NULL DEFAULT '',
-    received_date TEXT    NOT NULL,
-    timestamp     TEXT    NOT NULL,
-    received_by   TEXT    NOT NULL DEFAULT '—',
-    notes         TEXT    NOT NULL DEFAULT '',
-    payment_reminder_sent INTEGER NOT NULL DEFAULT 0
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    material_id         INTEGER NOT NULL,
+    material_name       TEXT    NOT NULL,
+    qty_received        REAL    NOT NULL,
+    invoice_no          TEXT    NOT NULL DEFAULT '',
+    received_date       TEXT    NOT NULL,
+    timestamp           TEXT    NOT NULL,
+    received_by         TEXT    NOT NULL DEFAULT '—',
+    notes               TEXT    NOT NULL DEFAULT '',
+    payment_reminder_sent INTEGER NOT NULL DEFAULT 0,
+    po_item_id          INTEGER DEFAULT NULL,
+    allocated_order_qty REAL    NOT NULL DEFAULT 0,
+    stock_yard_qty      REAL    NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS material_process_bom (
@@ -355,6 +358,9 @@ try { db.exec("ALTER TABLE purchase_proposals ADD COLUMN proposal_type TEXT NOT 
 try { db.exec("ALTER TABLE work_orders ADD COLUMN md_signed_by TEXT NOT NULL DEFAULT ''"); } catch(e) {}
 try { db.exec("ALTER TABLE work_orders ADD COLUMN md_signed_at TEXT NOT NULL DEFAULT ''"); } catch(e) {}
 try { db.exec("ALTER TABLE work_orders ADD COLUMN md_remarks TEXT NOT NULL DEFAULT ''"); } catch(e) {}
+try { db.exec("ALTER TABLE stock_in ADD COLUMN po_item_id INTEGER DEFAULT NULL"); } catch(e) {}
+try { db.exec("ALTER TABLE stock_in ADD COLUMN allocated_order_qty REAL NOT NULL DEFAULT 0"); } catch(e) {}
+try { db.exec("ALTER TABLE stock_in ADD COLUMN stock_yard_qty REAL NOT NULL DEFAULT 0"); } catch(e) {}
 
 // Allow NULL order_id on purchase_proposals for standalone/general proposals
 try {
@@ -1205,9 +1211,9 @@ app.post('/api/stock-in', requireAuth(['admin','store']), (req, res) => {
   }
 });
 
-// DELETE — cancel a stock-in entry (Admin only), reverses the qty
+// DELETE — cancel a stock-in entry (Admin only), reverses qty and PO receipt if linked
 app.delete('/api/stock-in/:id', requireAuth(['admin']), (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = parseInt(req.params.id, 10);
   const entry = db.prepare('SELECT * FROM stock_in WHERE id=?').get(id);
   if (!entry) return res.status(404).json({ error: 'Entry not found' });
 
@@ -1215,9 +1221,44 @@ app.delete('/api/stock-in/:id', requireAuth(['admin']), (req, res) => {
   const now = new Date().toLocaleString('en-IN');
 
   const doCancel = db.transaction(() => {
-    // Deduct qty back — floor at 0
-    db.prepare('UPDATE materials SET qty = MAX(0, qty - ?) WHERE id = ?')
-      .run(entry.qty_received, entry.material_id);
+    if (entry.po_item_id) {
+      const poItem = db.prepare('SELECT * FROM purchase_order_items WHERE id=?').get(entry.po_item_id);
+      const stockYardToDeduct = entry.stock_yard_qty > 0 || entry.allocated_order_qty > 0
+        ? entry.stock_yard_qty
+        : entry.qty_received;
+
+      if (stockYardToDeduct > 0) {
+        db.prepare('UPDATE materials SET qty = MAX(0, ROUND(qty - ?, 3)) WHERE id = ?')
+          .run(stockYardToDeduct, entry.material_id);
+      }
+
+      if (poItem) {
+        const po = db.prepare('SELECT * FROM purchase_orders WHERE id=?').get(poItem.po_id);
+        if (entry.allocated_order_qty > 0 && po && po.order_id > 0) {
+          db.prepare(`
+            UPDATE order_bom
+            SET tagged_qty = MAX(0, ROUND(tagged_qty - ?, 3)),
+                shortfall_qty = ROUND(shortfall_qty + ?, 3)
+            WHERE order_id = ? AND material_id = ?
+          `).run(entry.allocated_order_qty, entry.allocated_order_qty, po.order_id, entry.material_id);
+
+          db.prepare("UPDATE orders SET status='Shortfall - Proposal Needed' WHERE id=? AND status='Ready'")
+            .run(po.order_id);
+        }
+
+        db.prepare('UPDATE purchase_order_items SET qty_received = MAX(0, ROUND(qty_received - ?, 3)) WHERE id = ?')
+          .run(entry.qty_received, poItem.id);
+
+        const updatedItems = db.prepare('SELECT qty_ordered, qty_received FROM purchase_order_items WHERE po_id=?').all(poItem.po_id);
+        const allZero = updatedItems.every(x => x.qty_received <= 0);
+        const allComplete = updatedItems.every(x => x.qty_received >= x.qty_ordered);
+        const nextPoStatus = allZero ? 'Issued' : (allComplete ? 'Completed' : 'Partially Received');
+        db.prepare('UPDATE purchase_orders SET status=? WHERE id=?').run(nextPoStatus, poItem.po_id);
+      }
+    } else {
+      db.prepare('UPDATE materials SET qty = MAX(0, ROUND(qty - ?, 3)) WHERE id = ?')
+        .run(entry.qty_received, entry.material_id);
+    }
 
     db.prepare('DELETE FROM stock_in WHERE id=?').run(id);
 
@@ -1235,6 +1276,133 @@ app.delete('/api/stock-in/:id', requireAuth(['admin']), (req, res) => {
   } catch(err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// ════════════════════════════════════════════════════
+// GRANULAR MATERIALS, MOTORS & LOG ROUTES (Concurrency-Safe)
+// ════════════════════════════════════════════════════
+
+function allocateEntityId() {
+  const row = db.prepare("SELECT value FROM id_counter WHERE name='nextId'").get();
+  const id = row ? row.value : 1;
+  db.prepare("UPDATE id_counter SET value = ? WHERE name='nextId'").run(id + 1);
+  return id;
+}
+
+app.post('/api/materials', requireAuth(['admin', 'store']), (req, res) => {
+  const { name, unit = 'pcs', type = 'raw', qty = 0, min = 0, category = 'General', image = '' } = req.body;
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'Material name is required' });
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  try {
+    const id = db.transaction(() => {
+      const nextId = allocateEntityId();
+      db.prepare('INSERT INTO materials (id,name,unit,qty,min_qty,category,type,image) VALUES (?,?,?,?,?,?,?,?)')
+        .run(nextId, String(name).trim(), unit, Number(qty) || 0, Number(min) || 0, category, type || 'raw', image || '');
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)')
+        .run(now, 'add', `Added material: ${String(name).trim()} (${Number(qty) || 0} ${unit})`, who);
+      return nextId;
+    })();
+    queueAlertCheck('material-add');
+    const material = db.prepare('SELECT id, name, unit, qty, min_qty AS min, category, type, image FROM materials WHERE id=?').get(id);
+    res.json({ success: true, material });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.patch('/api/materials/:id', requireAuth(['admin', 'store']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const mat = db.prepare('SELECT id, name, unit, qty, min_qty AS min, category, type, image FROM materials WHERE id=?').get(id);
+  if (!mat) return res.status(404).json({ error: 'Material not found' });
+
+  const newQty = req.body.qty !== undefined ? (parseFloat(req.body.qty) || 0) : mat.qty;
+  const newMin = req.body.min !== undefined ? (parseFloat(req.body.min) || 0) : mat.min;
+  const newType = req.body.type !== undefined ? req.body.type : mat.type;
+  const reason = String(req.body.reason || '').trim();
+  if (!reason) return res.status(400).json({ error: 'Reason for edit is required' });
+
+  const changes = [];
+  if (newQty !== mat.qty) changes.push(`stock ${mat.qty}→${newQty} ${mat.unit}`);
+  if (newMin !== mat.min) changes.push(`min ${mat.min}→${newMin}`);
+  if (newType !== mat.type) changes.push(`type ${mat.type}→${newType}`);
+  if (!changes.length) return res.status(400).json({ error: 'No changes detected' });
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  try {
+    db.transaction(() => {
+      db.prepare('UPDATE materials SET qty=?, min_qty=?, type=? WHERE id=?').run(newQty, newMin, newType, id);
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)')
+        .run(now, 'restock', `Updated ${mat.name}: ${changes.join(', ')} — reason: ${reason}`, who);
+    })();
+    queueAlertCheck('material-edit');
+    const material = db.prepare('SELECT id, name, unit, qty, min_qty AS min, category, type, image FROM materials WHERE id=?').get(id);
+    res.json({ success: true, material });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/materials/:id', requireAuth(['admin', 'store']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const mat = db.prepare('SELECT id, name FROM materials WHERE id=?').get(id);
+  if (!mat) return res.status(404).json({ error: 'Material not found' });
+  const now = new Date().toLocaleString('en-IN');
+  try {
+    db.transaction(() => {
+      db.prepare('DELETE FROM materials WHERE id=?').run(id);
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)')
+        .run(now, 'add', `Removed material: ${mat.name}`, req.session.label);
+    })();
+    queueAlertCheck('material-delete');
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/motors', requireAuth(['admin', 'marketing']), (req, res) => {
+  const { name, power = '', frame = '', image = '', bom = [] } = req.body;
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'Motor name is required' });
+  const validBom = (bom || [])
+    .map(b => ({ materialId: parseInt(b.materialId, 10), qtyPer: parseFloat(b.qtyPer) }))
+    .filter(b => b.materialId && b.qtyPer > 0);
+  if (!validBom.length) return res.status(400).json({ error: 'At least one BOM item is required' });
+
+  const now = new Date().toLocaleString('en-IN');
+  const who = req.session.label;
+  try {
+    const id = db.transaction(() => {
+      const nextId = allocateEntityId();
+      db.prepare('INSERT INTO motors (id,name,power,frame,image) VALUES (?,?,?,?,?)')
+        .run(nextId, String(name).trim(), power, frame, image || '');
+      const insBom = db.prepare('INSERT INTO bom (motor_id,material_id,qty_per) VALUES (?,?,?)');
+      for (const b of validBom) insBom.run(nextId, b.materialId, b.qtyPer);
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)')
+        .run(now, 'add', `Defined motor: ${String(name).trim()} with ${validBom.length} BOM items`, who);
+      return nextId;
+    })();
+    const motor = db.prepare('SELECT id, name, power, frame, image FROM motors WHERE id=?').get(id);
+    motor.bom = validBom;
+    res.json({ success: true, motor });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/motors/:id', requireAuth(['admin', 'marketing']), (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const motor = db.prepare('SELECT id, name FROM motors WHERE id=?').get(id);
+  if (!motor) return res.status(404).json({ error: 'Motor not found' });
+  const now = new Date().toLocaleString('en-IN');
+  try {
+    db.transaction(() => {
+      db.prepare('DELETE FROM motors WHERE id=?').run(id);
+      db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)')
+        .run(now, 'add', `Deleted motor: ${motor.name}`, req.session.label);
+    })();
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/log', requireAuth(['admin']), (req, res) => {
+  try {
+    db.prepare('DELETE FROM activity_log').run();
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // ════════════════════════════════════════════════════
@@ -1993,8 +2161,8 @@ app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => 
           : `Against ${po.po_no}`;
 
         db.prepare(`
-          INSERT INTO stock_in (material_id, material_name, qty_received, invoice_no, received_date, timestamp, received_by, notes)
-          VALUES (?,?,?,?,?,?,?,?)
+          INSERT INTO stock_in (material_id, material_name, qty_received, invoice_no, received_date, timestamp, received_by, notes, po_item_id, allocated_order_qty, stock_yard_qty)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)
         `).run(
           poItem.material_id,
           poItem.description,
@@ -2003,7 +2171,10 @@ app.post('/api/pos/:id/receive', requireAuth(['admin', 'store']), (req, res) => 
           received_date,
           now,
           who,
-          notes ? `${splitNote} — ${notes}` : splitNote
+          notes ? `${splitNote} — ${notes}` : splitNote,
+          poItem.id,
+          allocatedToOrder,
+          stockYardQty
         );
       }
 
@@ -2138,6 +2309,25 @@ app.post('/api/work-orders/from-order/:orderId', requireAuth(['admin', 'marketin
   }
 });
 
+function syncOrderCompletion(orderId) {
+  const order = db.prepare('SELECT id, qty, status FROM orders WHERE id=?').get(orderId);
+  if (!order || order.status === 'Cancelled') return;
+
+  const wos = db.prepare("SELECT qty, status FROM work_orders WHERE order_id=? AND status != 'Cancelled'").all(orderId);
+  if (!wos.length) return;
+
+  const totalWOQty = wos.reduce((sum, w) => sum + (Number(w.qty) || 0), 0);
+  const allCompleted = wos.every(w => w.status === 'Completed');
+
+  if (allCompleted && totalWOQty >= order.qty) {
+    db.prepare("UPDATE orders SET status='Completed' WHERE id=?").run(orderId);
+  } else if (order.status === 'Completed') {
+    const remShort = db.prepare('SELECT COUNT(*) AS cnt FROM order_bom WHERE order_id=? AND shortfall_qty > 0').get(orderId);
+    const nextStatus = (remShort && remShort.cnt > 0) ? 'Shortfall - Proposal Needed' : 'Ready';
+    db.prepare('UPDATE orders SET status=? WHERE id=?').run(nextStatus, orderId);
+  }
+}
+
 app.put('/api/work-orders/:id', requireAuth(['admin', 'marketing', 'production']), (req, res) => {
   const id = parseInt(req.params.id, 10);
   const wo = db.prepare('SELECT * FROM work_orders WHERE id=?').get(id);
@@ -2147,11 +2337,14 @@ app.put('/api/work-orders/:id', requireAuth(['admin', 'marketing', 'production']
   const now = new Date().toLocaleString('en-IN');
   const mergedSpecs = { ...JSON.parse(wo.specs || '{}'), ...specs };
 
-  db.prepare('UPDATE work_orders SET motor_no=?, status=?, specs=?, updated_at=? WHERE id=?')
-    .run(motor_no, status, JSON.stringify(mergedSpecs), now, id);
-  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
-    now, 'add', `Updated Work Order ${wo.wo_no} specs/status (${status})`, req.session.label
-  );
+  db.transaction(() => {
+    db.prepare('UPDATE work_orders SET motor_no=?, status=?, specs=?, updated_at=? WHERE id=?')
+      .run(motor_no, status, JSON.stringify(mergedSpecs), now, id);
+    syncOrderCompletion(wo.order_id);
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Updated Work Order ${wo.wo_no} specs/status (${status})`, req.session.label
+    );
+  })();
   res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
 });
 
@@ -2189,7 +2382,7 @@ app.get('/api/pipeline', requireAuth(null), (req, res) => {
       const orderWOs = wos.filter(w => w.order_id === o.id && w.status !== 'Cancelled');
       const allWOsDone = orderWOs.length > 0 && orderWOs.every(w => w.status === 'Completed');
       const targetDate = o.delivery_confirmed || o.delivery_requested || '';
-      const isDelayed = Boolean(targetDate && targetDate < today && o.status !== 'Cancelled' && !allWOsDone);
+      const isDelayed = Boolean(targetDate && targetDate < today && !['Cancelled', 'Completed'].includes(o.status) && !allWOsDone);
 
       return {
         ...o,
@@ -2268,11 +2461,14 @@ app.post('/api/work-orders/:id/handover', requireAuth(['admin', 'marketing', 'pr
   const nextStatus = status || wo.status;
   const now = new Date().toLocaleString('en-IN');
 
-  db.prepare('UPDATE work_orders SET handover_log=?, status=?, updated_at=? WHERE id=?')
-    .run(JSON.stringify(current), nextStatus, now, id);
-  db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
-    now, 'add', `Updated department handover log for ${wo.wo_no} (${nextStatus})`, req.session.label
-  );
+  db.transaction(() => {
+    db.prepare('UPDATE work_orders SET handover_log=?, status=?, updated_at=? WHERE id=?')
+      .run(JSON.stringify(current), nextStatus, now, id);
+    syncOrderCompletion(wo.order_id);
+    db.prepare('INSERT INTO activity_log (ts,type,msg,by) VALUES (?,?,?,?)').run(
+      now, 'add', `Updated department handover log for ${wo.wo_no} (${nextStatus})`, req.session.label
+    );
+  })();
   res.json({ success: true, workOrder: hydrateWO(db.prepare('SELECT * FROM work_orders WHERE id=?').get(id)) });
 });
 
@@ -2310,7 +2506,7 @@ app.get('/api/pipeline', requireAuth(null), (req, res) => {
       const orderWOs = wos.filter(w => w.order_id === o.id && w.status !== 'Cancelled');
       const allWOsDone = orderWOs.length > 0 && orderWOs.every(w => w.status === 'Completed');
       const targetDate = o.delivery_confirmed || o.delivery_requested || '';
-      const isDelayed = Boolean(targetDate && targetDate < today && o.status !== 'Cancelled' && !allWOsDone);
+      const isDelayed = Boolean(targetDate && targetDate < today && !['Cancelled', 'Completed'].includes(o.status) && !allWOsDone);
 
       return {
         ...o,

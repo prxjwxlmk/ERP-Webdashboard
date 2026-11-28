@@ -1410,7 +1410,7 @@ function cancelMaterialEdit() {
   renderInventoryTable();
 }
 
-function saveMaterialEdit(id) {
+async function saveMaterialEdit(id) {
   const mat = state.materials.find(m => m.id === id);
   if (!mat) return;
   const qtyInput = document.getElementById(`edit-qty-${id}`);
@@ -1433,12 +1433,23 @@ function saveMaterialEdit(id) {
   if (newQty !== mat.qty) changes.push(`stock ${mat.qty}→${newQty} ${mat.unit}`);
   if (newMin !== mat.min) changes.push(`min ${mat.min}→${newMin}`);
   if (newType !== mat.type) changes.push(`type ${mat.type}→${newType}`);
-  mat.qty = newQty;
-  mat.min = newMin;
-  mat.type = newType;
-  const reasonSuffix = reason ? ` — reason: ${reason}` : '';
-  addLog('restock', `Updated ${mat.name}: ${changes.join(', ')}${reasonSuffix}`);
-  autosave();
+
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch(`/api/materials/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+        body: JSON.stringify({ qty: newQty, min: newMin, type: newType, reason })
+      });
+      const data = await readApiJson(res);
+      if (!res.ok) { toast(data.error || 'Update failed', 'error'); return; }
+      Object.assign(mat, data.material);
+      showSaveIndicator();
+    } catch (e) { toast('Server error', 'error'); return; }
+  } else {
+    mat.qty = newQty; mat.min = newMin; mat.type = newType;
+  }
+  addLog('restock', `Updated ${mat.name}: ${changes.join(', ')} — reason: ${reason}`);
   expandedMaterialId = null;
   renderInventoryTable();
   renderDashboard();
@@ -1657,7 +1668,7 @@ async function loadData() {
 // ════════════════════════════════════════════════════
 // INVENTORY
 // ════════════════════════════════════════════════════
-function addMaterial() {
+async function addMaterial() {
   const name  = document.getElementById('mat-name').value.trim();
   const unit  = document.getElementById('mat-unit').value;
   const type  = document.getElementById('mat-type').value;
@@ -1666,10 +1677,24 @@ function addMaterial() {
   const cat   = document.getElementById('mat-cat').value;
   const image = _pendingImg.mat || '';
   if (!name) { toast('Enter a material name', 'error'); return; }
-  state.materials.push({ id:uid(), name, unit, type, qty, min, category:cat, image });
+
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch('/api/materials', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+        body: JSON.stringify({ name, unit, type, qty, min, category: cat, image })
+      });
+      const data = await readApiJson(res);
+      if (!res.ok) { toast(data.error || 'Add failed', 'error'); return; }
+      state.materials.push(data.material);
+      showSaveIndicator();
+    } catch (e) { toast('Server error', 'error'); return; }
+  } else {
+    state.materials.push({ id:uid(), name, unit, type, qty, min, category:cat, image });
+  }
   addLog('add', `Added material: ${name} (${qty} ${unit})`);
   toast(`✓ ${name} added`);
-  autosave();
   clearMatForm();
   renderInventoryTable();
   renderDashboard();
@@ -1681,12 +1706,22 @@ function clearMatForm() {
   imgClear('mat');
 }
 
-function deleteMaterial(id) {
+async function deleteMaterial(id) {
   const mat = state.materials.find(m => m.id === id);
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch(`/api/materials/${id}`, {
+        method: 'DELETE',
+        headers: { 'x-session-token': currentSession.token }
+      });
+      const data = await readApiJson(res);
+      if (!res.ok) { toast(data.error || 'Delete failed', 'error'); return; }
+      showSaveIndicator();
+    } catch (e) { toast('Server error', 'error'); return; }
+  }
   state.materials = state.materials.filter(m => m.id !== id);
   addLog('add', `Removed material: ${mat?.name}`);
   toast(`Removed ${mat?.name}`, 'info');
-  autosave();
   renderInventoryTable();
   renderDashboard();
 }
@@ -1829,7 +1864,7 @@ function addBomRow() {
   document.getElementById('bom-builder').appendChild(row);
 }
 
-function saveMotor() {
+async function saveMotor() {
   const name  = document.getElementById('mot-name').value.trim();
   const power = document.getElementById('mot-power').value.trim();
   const frame = document.getElementById('mot-frame').value.trim();
@@ -1842,10 +1877,24 @@ function saveMotor() {
     if (mid && qty) bom.push({ materialId: parseInt(mid), qtyPer: qty });
   });
   if (!bom.length) { toast('Add at least one BOM row', 'error'); return; }
-  state.motors.push({ id:uid(), name, power, frame, image, bom });
+
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch('/api/motors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-session-token': currentSession.token },
+        body: JSON.stringify({ name, power, frame, image, bom })
+      });
+      const data = await readApiJson(res);
+      if (!res.ok) { toast(data.error || 'Save failed', 'error'); return; }
+      state.motors.push(data.motor);
+      showSaveIndicator();
+    } catch (e) { toast('Server error', 'error'); return; }
+  } else {
+    state.motors.push({ id:uid(), name, power, frame, image, bom });
+  }
   addLog('add', `Defined motor: ${name} with ${bom.length} BOM items`);
   toast(`✓ ${name} saved`);
-  autosave();
   clearMotorForm();
   renderMotorList();
   populateProdMotors();
@@ -1859,12 +1908,22 @@ function clearMotorForm() {
   imgClear('mot');
 }
 
-function deleteMotor(id) {
+async function deleteMotor(id) {
   const m = state.motors.find(x => x.id === id);
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch(`/api/motors/${id}`, {
+        method: 'DELETE',
+        headers: { 'x-session-token': currentSession.token }
+      });
+      const data = await readApiJson(res);
+      if (!res.ok) { toast(data.error || 'Delete failed', 'error'); return; }
+      showSaveIndicator();
+    } catch (e) { toast('Server error', 'error'); return; }
+  }
   state.motors = state.motors.filter(x => x.id !== id);
   addLog('add', `Deleted motor: ${m?.name}`);
   toast(`Removed ${m?.name}`, 'info');
-  autosave();
   renderMotorList();
   populateProdMotors();
 }
@@ -2323,9 +2382,17 @@ function renderLog() {
   }).join('');
 }
 
-function clearLog() {
+async function clearLog() {
+  if (currentSession && currentSession.token !== 'offline') {
+    try {
+      const res = await fetch('/api/log', {
+        method: 'DELETE',
+        headers: { 'x-session-token': currentSession.token }
+      });
+      if (!res.ok) { toast('Could not clear log', 'error'); return; }
+    } catch (e) { toast('Server error', 'error'); return; }
+  }
   state.log = [];
-  autosave();
   renderLog();
 }
 
@@ -3425,7 +3492,7 @@ function renderOrdersList() {
   }
 
   const rows = filtered.map(o => {
-    const badgeCls = o.status === 'Ready' ? 'badge-ok' : o.status === 'Cancelled' ? 'badge-low' : 'badge-warn';
+    const badgeCls = (o.status === 'Ready' || o.status === 'Completed') ? 'badge-ok' : o.status === 'Cancelled' ? 'badge-low' : 'badge-warn';
     const detailRow = expandedOrderId === o.id ? `
       <tr class="expanded-row">
         <td colspan="8">
