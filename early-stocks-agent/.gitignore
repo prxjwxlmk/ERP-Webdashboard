@@ -1,0 +1,24 @@
+# Virtual environment
+.venv/
+venv/
+
+# Secrets
+.env
+
+# Cached & generated data
+data/cache/
+data/output/
+*.db
+*.db-shm
+*.db-wal
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Logs
+*.log
