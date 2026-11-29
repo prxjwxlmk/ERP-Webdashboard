@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Secrets & local config (NEVER commit)
+auth.json
+alert-config.json
+
+# SQLite databases & journals
+*.db
+*.db-shm
+*.db-wal
+data.json
+data.json.bak
+
+# Runtime uploads & backups
+uploads/
+backups/
+
+# OS / logs
+.DS_Store
+Thumbs.db
+*.log

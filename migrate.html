@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>MotorStock — Migration Tool</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;400;500&display=swap');
+  :root {
+    --bg:#0a0d12; --surface:#111620; --border:#1e2a3a;
+    --accent:#00d4ff; --green:#00e676; --red:#ff5252; --yellow:#ffd740;
+    --text:#e0eaff; --muted:#5a6a85;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:var(--bg); color:var(--text);
+    font-family:'Exo 2', sans-serif;
+    min-height:100vh; display:flex;
+    align-items:center; justify-content:center;
+  }
+  .box {
+    width:480px; background:var(--surface);
+    border:1px solid var(--border); border-radius:16px;
+    overflow:hidden; box-shadow:0 32px 80px rgba(0,0,0,0.6);
+  }
+  .header {
+    padding:28px 32px 22px;
+    border-bottom:1px solid var(--border);
+    background:linear-gradient(135deg,rgba(0,212,255,0.06),transparent);
+  }
+  .title {
+    font-family:'Share Tech Mono', monospace;
+    font-size:18px; color:var(--accent); letter-spacing:2px;
+  }
+  .subtitle { font-size:12px; color:var(--muted); margin-top:4px; font-family:'Share Tech Mono',monospace; }
+  .body { padding:28px 32px 32px; }
+
+  .info-box {
+    background:rgba(0,212,255,0.06); border:1px solid rgba(0,212,255,0.2);
+    border-radius:8px; padding:14px 16px; margin-bottom:20px; font-size:13px;
+    line-height:1.7; color:var(--text);
+  }
+  .info-box strong { color:var(--accent); }
+
+  .form-group { display:flex; flex-direction:column; gap:6px; margin-bottom:16px; }
+  label { font-size:10px; color:var(--muted); text-transform:uppercase; letter-spacing:2px; font-family:'Share Tech Mono',monospace; }
+  input {
+    background:#171d2b; border:1px solid var(--border); border-radius:6px;
+    padding:10px 14px; color:var(--text); font-size:13px;
+    font-family:'Exo 2',sans-serif; outline:none; transition:border-color 0.2s;
+  }
+  input:focus { border-color:var(--accent); }
+
+  .btn {
+    width:100%; padding:12px; border-radius:8px; border:none;
+    background:var(--accent); color:#000;
+    font-family:'Share Tech Mono',monospace; font-size:14px;
+    letter-spacing:2px; cursor:pointer; transition:all 0.2s;
+    margin-top:4px;
+  }
+  .btn:hover { background:#29ddff; transform:translateY(-1px); }
+  .btn:disabled { opacity:0.4; cursor:not-allowed; transform:none; }
+
+  .result {
+    margin-top:20px; padding:16px; border-radius:8px;
+    font-family:'Share Tech Mono',monospace; font-size:12px;
+    line-height:1.7; display:none;
+  }
+  .result.success {
+    background:rgba(0,230,118,0.08); border:1px solid rgba(0,230,118,0.3); color:var(--green);
+  }
+  .result.error {
+    background:rgba(255,82,82,0.08); border:1px solid rgba(255,82,82,0.3); color:var(--red);
+  }
+  .result.loading {
+    background:rgba(0,212,255,0.08); border:1px solid rgba(0,212,255,0.2); color:var(--accent);
+  }
+
+  .step {
+    display:flex; gap:12px; align-items:flex-start;
+    font-size:12px; color:var(--muted); margin-bottom:10px;
+  }
+  .step-num {
+    width:20px; height:20px; border-radius:50%;
+    background:rgba(0,212,255,0.1); border:1px solid rgba(0,212,255,0.3);
+    color:var(--accent); font-family:'Share Tech Mono',monospace;
+    font-size:11px; display:flex; align-items:center; justify-content:center;
+    flex-shrink:0; margin-top:1px;
+  }
+  .divider { height:1px; background:var(--border); margin:20px 0; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="header">
+    <div class="title">DATA MIGRATION TOOL</div>
+    <div class="subtitle">data.json  →  motorstock.db (SQLite)</div>
+  </div>
+  <div class="body">
+
+    <div class="info-box">
+      This tool moves your saved stock data from the old <strong>data.json</strong>
+      file into the new <strong>SQLite database</strong>. Run this once only.
+      Your old file will be kept safely as <strong>data.json.bak</strong>.
+    </div>
+
+    <div class="step"><div class="step-num">1</div><span>Make sure <strong style="color:var(--text)">data.json</strong> is in your E:\MotorStock\ folder</span></div>
+    <div class="step"><div class="step-num">2</div><span>Enter your <strong style="color:var(--text)">Admin password</strong> below (same one you use to log in)</span></div>
+    <div class="step"><div class="step-num">3</div><span>Click <strong style="color:var(--text)">Run Migration</strong> and wait for the green success message</span></div>
+
+    <div class="divider"></div>
+
+    <div class="form-group">
+      <label>Admin Password</label>
+      <input type="password" id="pwd" placeholder="Enter admin password"
+        onkeydown="if(event.key==='Enter') runMigration()" />
+    </div>
+
+    <button class="btn" id="migrate-btn" onclick="runMigration()">
+      ▶  RUN MIGRATION
+    </button>
+
+    <div class="result" id="result"></div>
+
+  </div>
+</div>
+
+<script>
+async function runMigration() {
+  const pwd = document.getElementById('pwd').value.trim();
+  const btn = document.getElementById('migrate-btn');
+  const res = document.getElementById('result');
+
+  if (!pwd) {
+    showResult('error', '✗ Please enter the admin password.');
+    return;
+  }
+
+  // Disable button to prevent double-click
+  btn.disabled = true;
+  btn.textContent = 'WORKING...';
+  showResult('loading', '⏳ Step 1/2 — Logging in as Admin...');
+
+  try {
+    // Step 1: Login as admin to get a session token
+    const loginRes = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'admin', password: pwd })
+    });
+    const loginData = await loginRes.json();
+
+    if (!loginRes.ok) {
+      showResult('error', '✗ Login failed: ' + (loginData.error || 'Incorrect password'));
+      resetBtn();
+      return;
+    }
+
+    showResult('loading', '⏳ Step 2/2 — Migrating data.json into SQLite...');
+
+    // Step 2: Run the migration with the token
+    const migrateRes = await fetch('/api/migrate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-session-token': loginData.token
+      }
+    });
+    const migrateData = await migrateRes.json();
+
+    if (!migrateRes.ok) {
+      showResult('error', '✗ Migration failed:\n' + (migrateData.error || 'Unknown error'));
+      resetBtn();
+      return;
+    }
+
+    // Success
+    showResult('success',
+      '✓ MIGRATION COMPLETE\n\n' +
+      migrateData.message + '\n\n' +
+      '→ Your live database: motorstock.db\n' +
+      '→ Old file backed up: data.json.bak\n\n' +
+      'You can now close this tab and use the dashboard normally.\n' +
+      'This page is no longer needed.'
+    );
+    btn.textContent = '✓ DONE';
+
+  } catch (e) {
+    showResult('error', '✗ Could not reach the server.\nMake sure START SERVER.bat is running.');
+    resetBtn();
+  }
+}
+
+function showResult(type, msg) {
+  const el = document.getElementById('result');
+  el.className = 'result ' + type;
+  el.style.display = 'block';
+  el.style.whiteSpace = 'pre-line';
+  el.textContent = msg;
+}
+
+function resetBtn() {
+  const btn = document.getElementById('migrate-btn');
+  btn.disabled = false;
+  btn.textContent = '▶  RUN MIGRATION';
+}
+</script>
+</body>
+</html>
